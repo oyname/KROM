@@ -1142,6 +1142,26 @@ static void TestPrefabStructureHistory(test::TestContext& ctx)
 
     {
         using namespace engine::addons::editor;
+        auto* instance = world.Get<PrefabInstanceComponent>(root);
+        instance->bindings.at(1).overriddenProperties.push_back("/name");
+        OverridePreview equal;
+        CHECK(ctx, InspectOverrides(editor, root, equal));
+        auto retained = std::find_if(equal.fields.begin(), equal.fields.end(), [&](const auto& field) {
+            return field.path == "/name" && field.entity == child;
+        });
+        CHECK(ctx, retained != equal.fields.end());
+        if (retained != equal.fields.end())
+        {
+            CHECK(ctx, EditOverrides(editor, root, equal, int(retained - equal.fields.begin()), false));
+            CHECK(ctx, UndoEditorHistory(editor));
+            CHECK(ctx, !world.Get<PrefabInstanceComponent>(root)->bindings.at(1).overriddenProperties.empty());
+            CHECK(ctx, RedoEditorHistory(editor));
+            auto newer = prefab;
+            newer.records[1].name = "Inherited";
+            CHECK(ctx, SynchronizePrefabInstance(world, root, newer, assets));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Inherited"));
+            CHECK(ctx, SynchronizePrefabInstance(world, root, prefab, assets));
+        }
         world.Get<NameComponent>(child)->name = "Edited";
         world.Get<TransformComponent>(root)->localPosition.x = 33.f;
         world.Get<TransformComponent>(child)->localScale.x = 3.f;

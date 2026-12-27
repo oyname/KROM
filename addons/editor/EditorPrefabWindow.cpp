@@ -117,19 +117,13 @@ bool EditOverrides(EditorFrameContext& ctx, EntityID root, const OverridePreview
         if ((index < 0 || int(i) == index) && now.fields[i].conflict) return false;
     const char* label = apply ? "override.apply" : "override.revert";
     if (!BeginEditorTransaction(ctx, label)) return false;
-    if (apply)
+    const auto after = apply ? prefab::SerializePrefabToJson(plan.source) : now.bytes;
+    if (apply && !WriteChecked(now.file, now.bytes, after))
     {
-        auto after = prefab::SerializePrefabToJson(plan.source);
-        if (!WriteChecked(now.file, now.bytes, after))
-        {
-            CommitEditorTransaction(ctx);
-            return false;
-        }
-        AddEditorTransactionOperation(ctx, {
-            [file = now.file, before = now.bytes, after](EditorFrameContext&) { return WriteChecked(file, after, before); },
-            [file = now.file, before = now.bytes, after](EditorFrameContext&) { return WriteChecked(file, before, after); }});
+        CommitEditorTransaction(ctx);
+        return false;
     }
-    EditPrefabInstanceTree(ctx, label, root, [&] {
+    const bool recorded = EditPrefabInstanceTree(ctx, label, root, [&] {
         prefab::CommitOverrides(ctx.world, root, ctx.registry, ctx.scriptRegistry, plan, index);
         if (!apply && ctx.assetPipeline)
         {
@@ -139,6 +133,16 @@ bool EditOverrides(EditorFrameContext& ctx, EntityID root, const OverridePreview
         }
         return true;
     });
+    if (!recorded)
+    {
+        if (apply && !WriteChecked(now.file, after, now.bytes)) ctx.lastFileMessage = Translate("override.stale");
+        CommitEditorTransaction(ctx);
+        return false;
+    }
+    if (apply)
+        AddEditorTransactionOperation(ctx, {
+            [file = now.file, before = now.bytes, after](EditorFrameContext&) { return WriteChecked(file, after, before); },
+            [file = now.file, before = now.bytes, after](EditorFrameContext&) { return WriteChecked(file, before, after); }});
     return CommitEditorTransaction(ctx);
 }
 

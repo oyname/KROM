@@ -597,6 +597,15 @@ bool PlanOverrides(ecs::World& world, EntityID root, assets::AssetRegistry& regi
         auto baseline = PlainRecord(base.records[i]);
         Overrides paths;
         CollectOverrides(baseline, before, paths);
+        Overrides retained;
+        for (const auto& binding : link->bindings)
+            if (binding.recordId == id)
+                for (const auto& path : binding.overriddenProperties)
+                    if (path.starts_with("/") && !AtPath(before, path).IsNull())
+                    {
+                        paths.insert(path);
+                        retained.insert(path);
+                    }
         std::vector<std::string> ordered(paths.begin(), paths.end());
         std::sort(ordered.begin(), ordered.end());
         bool changed = false;
@@ -605,8 +614,8 @@ bool PlanOverrides(ecs::World& world, EntityID root, assets::AssetRegistry& regi
             if (entity == root && (path == "/localPosition" || path == "/localRotation")) continue;
             const auto& value = AtPath(before, path);
             const auto& inherited = AtPath(disk, path);
-            if (Equal(value, inherited)) continue;
-            const bool conflict = !Equal(AtPath(baseline, path), inherited);
+            if (Equal(value, inherited) && !retained.contains(path)) continue;
+            const bool conflict = !Equal(value, inherited) && !Equal(AtPath(baseline, path), inherited);
             const int row = static_cast<int>(plan.fields.size());
             plan.fields.push_back({entity, id, path, serialization::JsonValueToString(inherited),
                                    serialization::JsonValueToString(value), conflict});
