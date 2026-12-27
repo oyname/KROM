@@ -1257,6 +1257,7 @@ if(WIN32)
     if(Python3_Interpreter_FOUND)
         add_executable(krom_asset_reader_tests tests/test_asset_packages.cpp)
         target_link_libraries(krom_asset_reader_tests PRIVATE engine_core)
+        add_dependencies(krom_tests krom_asset_reader_tests)
         add_test(NAME asset_packages COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_SOURCE_DIR}/tests/asset_reader_fixture.py" $<TARGET_FILE:krom_asset_reader_tests>)
     endif()
