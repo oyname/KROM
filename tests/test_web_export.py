@@ -14,6 +14,24 @@ import web_export
 
 
 class ExportTests(unittest.TestCase):
+    def test_lighting_variant_resets_manually_changed_cache(self):
+        with mock.patch.object(web_export, "BUILD", self.root), \
+                mock.patch.dict(os.environ, KROM_WEB_LIGHTING="A"), \
+                mock.patch.object(web_export.subprocess, "run") as run:
+            web_export.build_player(self.project)
+            (self.root/"build.ninja").touch()
+            cache = self.root/"CMakeCache.txt"
+            entry = "KROM_WEB_PROJECT:PATH=" + self.project.as_posix() + "\nKROM_WEB_LIGHTING:STRING="
+            cache.write_text(entry + "D\n")
+            run.reset_mock()
+            web_export.build_player(self.project)
+            self.assertIn("-DKROM_WEB_LIGHTING=A", run.call_args_list[0].args[0])
+            cache.write_text(entry + "A\n")
+            run.reset_mock()
+            web_export.build_player(self.project)
+            self.assertEqual(run.call_count, 1)
+            self.assertIn("--build", run.call_args.args[0])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

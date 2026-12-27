@@ -2582,6 +2582,8 @@ struct EditorLoadingSmokeTest final : IAppScene
     static constexpr int kGalleryWarmup = 360;
     int galleryFrame = -30;
     bool galleryFixed = false;
+    bool galleryTimingOnly = false;
+    int galleryMotionWarmup = 0;
     int galleryWarmupFrames = 0;
     int galleryStableIntervals = 0;
     std::array<double, 16 * 9> galleryLastLevels{};
@@ -2630,12 +2632,21 @@ struct EditorLoadingSmokeTest final : IAppScene
             return true;
         };
         if (WaitForSceneShaders(context)) return true;
-        if (render.GetShaderRuntime().HasPendingShaderCompiles())
-            return fail("gallery shaders changed during recording");
-
         auto* camera = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Camera"));
         auto* cube = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Cube"));
         if (!camera || !cube) return fail("gallery camera and cube available");
+        // TAA can request a motion-vector shader only when the first rigid
+        // object moves. Exercise it before resetting GI and starting warmup.
+        if (galleryFixed && galleryMotionWarmup < 2)
+        {
+            cube->localPosition.x = gallery::CubeX(galleryMotionWarmup++ == 0 ? 360 : 0);
+            cube->dirty = true;
+            sceneShadersReady = false;
+            readyFrames = 0;
+            return true;
+        }
+        if (render.GetShaderRuntime().HasPendingShaderCompiles())
+            return fail("gallery shaders changed during recording");
         if (galleryFixed && galleryFrame == -kGalleryWarmup && ui.state.surfaceCacheEnabled)
         {
             if (!app.m_surfaceCacheResources) return fail("gallery GI resources available");
@@ -2649,8 +2660,9 @@ struct EditorLoadingSmokeTest final : IAppScene
             auto* device = render.GetDevice();
             std::vector<uint8_t> pixels;
             uint32_t w = 0, h = 0;
-            if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(app.m_gameView.rt), pixels, w, h)
-                || w != 960 || h != 540 || pixels.size() != w * h * 4u)
+            if ((!galleryTimingOnly || measureWarmup) &&
+                (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(app.m_gameView.rt), pixels, w, h)
+                 || w != 960 || h != 540 || pixels.size() != w * h * 4u))
                 return fail("gallery game view readback at 960x540");
             if (measureWarmup)
             {
@@ -2666,16 +2678,19 @@ struct EditorLoadingSmokeTest final : IAppScene
             {
                 if (galleryFrame == 1)
                 {
-                    galleryLog.open(galleryDir / "frames.csv");
+                    galleryLog.open(galleryDir / (galleryTimingOnly ? "timing.csv" : "frames.csv"));
                     galleryLog << "frame,time_ms,camera_x,cube_x,draws,render_frame,shadow_views,shadow_cached,shadow_draws,shadow_static,shadow_culled,ssr,gi";
                     if (galleryFixed) galleryLog << ",sim_frame,warmup_frames";
                     galleryLog << '\n';
-                    galleryPixels.open(galleryDir / "960x540.rgba", std::ios::binary);
+                    if (!galleryTimingOnly) galleryPixels.open(galleryDir / "960x540.rgba", std::ios::binary);
                 }
                 const auto time = std::chrono::steady_clock::now() - shaderWaitStart;
                 const auto& stats = render.GetStats();
                 const auto& shadow = stats.shadowPass;
-                galleryLog << galleryFrame - 1 << ',' << std::chrono::duration_cast<std::chrono::milliseconds>(time).count()
+                galleryLog << galleryFrame - 1 << ',';
+                if (galleryTimingOnly) galleryLog << std::fixed << std::chrono::duration<double, std::milli>(time).count();
+                else galleryLog << std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
+                galleryLog
                            << ',' << camera->localPosition.x << ',' << cube->localPosition.x
                            << ',' << stats.opaqueCpu.draws << ',' << stats.frameIndex
                            << ',' << shadow.views << ',' << shadow.cachedViews << ',' << shadow.drawn
@@ -2683,8 +2698,8 @@ struct EditorLoadingSmokeTest final : IAppScene
                            << ',' << ui.state.surfaceCacheEnabled;
                 if (galleryFixed) galleryLog << ',' << app.m_timing.GetFrameCount() << ',' << galleryWarmupFrames;
                 galleryLog << '\n';
-                galleryPixels.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
-                if (!galleryLog || !galleryPixels) return fail("write gallery output");
+                if (!galleryTimingOnly) galleryPixels.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+                if (!galleryLog || (!galleryTimingOnly && !galleryPixels)) return fail("write gallery output");
                 if (galleryFrame == gallery::frames)
                 {
                     context.renderLoop.GetWindow()->RequestClose();
@@ -4543,12 +4558,15 @@ int main(int argc, char** argv)
 {
     std::optional<engine::platform::VisualClock::ScopedCapture> fixedClock;
     std::filesystem::path galleryExport;
+    bool timingOnly = false;
     if (argc > 3 && std::string_view(argv[1]) == "--gallery")
         for (int i = 4; i < argc; ++i)
         {
             const std::string_view flag(argv[i]);
             if (flag == "--asset-export" && galleryExport.empty() && i + 1 < argc)
                 galleryExport = std::filesystem::absolute(engine::PathFromUtf8(argv[++i]));
+            else if (flag == "--timing-only")
+                timingOnly = true;
             else if (flag == "--fixed-60hz" && !fixedClock)
                 fixedClock.emplace();
             else
@@ -4613,6 +4631,7 @@ int main(int argc, char** argv)
         test.perfProject = argv[2];
         test.galleryDir = engine::PathFromUtf8(argv[3]);
         test.galleryExport = galleryExport;
+        test.galleryTimingOnly = timingOnly;
         test.galleryFixed = fixedClock.has_value();
         if (test.galleryFixed) test.galleryFrame = -test.kGalleryWarmup;
         std::filesystem::create_directories(test.galleryDir);

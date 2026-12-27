@@ -731,8 +731,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const float3 n = ScOctDecode(cell.w);
     uint seed = ScPcg(ray ^ ScPcg(scFrame * 0x9E3779B9u + slot));
     const float3 dir = ScCosineDirection(n, seed);
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+    const float3 o = KromOffsetRayOrigin(origin, n);
+#else
     const float dist = length(origin - cameraPositionWS.xyz);
     const float3 o = origin + n * (2e-3f + 2e-4f * dist);
+#endif
     const float tMax = scRayLength > 0.0f ? scRayLength : 1e30f;
 
     // A single closest-hit query also answers sky visibility. Keep the
@@ -760,7 +764,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
         if (dot(hn, dir) > 0.0f)
             hn = -hn;
         const float3 hp = o + dir * hit.t;
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+        const float3 hpo = KromOffsetRayOrigin(hp, hn);
+#else
         const float3 hpo = hp + hn * (2e-3f + 2e-4f * length(hp - cameraPositionWS.xyz));
+#endif
         // Next bounce from the cache (last frame's value). Rays of cells on
         // screen: a surface without a cell gets one (start value: the far
         // field) and, like every hit cell not active this frame, goes to the
@@ -981,7 +989,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const uint bucket = ScNormalBucket(n);
     const uint level = ScLevelOfCell(slot, p, bucket);
     const float size = ScCellSizeOfLevel(level);
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+    const float lift = KromRayLift(p, n);
+#else
     const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz);
+#endif
 
     uint walls = 0u;
     uint blockedDirections = 0u;

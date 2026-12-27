@@ -32,6 +32,22 @@
 
 #include "krom_platform.hlsl"
 
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+// Project an FP32 rounding allowance onto the oriented geometric normal.
+// A large tangential world coordinate alone must not lift a ray through a
+// thin floor. Near zero use a fixed floor (about 15 micrometres at 1 m/unit).
+float KromRayLift(float3 p, float3 n)
+{
+    const float relativeError = 4.0f / 8388608.0f;
+    return max(1.0f / 65536.0f, relativeError * dot(abs(p), abs(n)));
+}
+
+float3 KromOffsetRayOrigin(float3 p, float3 n)
+{
+    return p + n * KromRayLift(p, n);
+}
+#endif
+
 // collision::kBvh4TraversalStackSize.
 #ifndef KROM_BVH4_STACK_SIZE
 #define KROM_BVH4_STACK_SIZE 64

@@ -1,0 +1,131 @@
+# Rendering-Versuche auf der GTX 1660 SUPER
+
+Stand 27.12.2026, Referenz 49df4f0. Alle Versuche sind standardmäßig aus.
+Bei gemeinsamer Aktivierung aller fünf Desktop-Änderungen fiel die Bildrate in Room 2
+um rund 3 %. Diese Kombination ist für die Auslieferung gesperrt, bis der Verlust
+behoben und die Bildqualität auf beiden Desktop-Backends geprüft ist.
+
+## Desktop
+
+Die folgenden CMake-Optionen einzeln mit `-DNAME=ON` in einem eigenen Build-Verzeichnis setzen.
+Das Vergleichsprojekt unverändert lassen. Die Schalter ändern teilweise die Struktur von
+GPU-Ressourcen, daher alle Komponenten desselben Builds zusammen verwenden.
+
+| Schalter | Verhalten | Noch gezielt zu prüfen |
+|---|---|---|
+| KROM_EXPERIMENT_SSR_BUFFER | Der horizontale Vulkan-Filter liest gepackte Treffer direkt. Bei fehlender Pipeline bleibt der Texturpfad erhalten. | Kosten von Trace, Filter und Composite zusammen bei 1080p und 4K. |
+| KROM_EXPERIMENT_POSE_REFIT | Vergleicht Knochen pro Instanz und aktualisiert zusammenhängende Bereiche je Baumebene. Bei Poolwechsel oder ausstehendem Upload erfolgt ein vollständiges Update. | 1, 8 und 32 bewegte von 32 Figuren, auch außerhalb der Kamera. |
+| KROM_EXPERIMENT_MIRROR_MOTION | Ein vorheriger ungefilterter Reflexionstreffer für glatte, ortsfeste Ebenen im Vulkan-Compute-Pfad. Prüft unter anderem Sicht, Kamera, Instanz, Dreieck und Ebene. | Leuchtfläche vor einem Spiegel, abrupter Stopp, Restspur nach 1, 2 und 4 Bildern, Wechselwirkung mit TAA. |
+| KROM_EXPERIMENT_RAY_OFFSET | Präzisionsabhängiger Ursprung für Sekundärstrahlen. Bei Reflexionen bleibt der MSAA-Mindestabstand. | Dünne Wand, Kontaktkante, große Weltkoordinaten, Selbstverschattung. |
+| KROM_EXPERIMENT_REFLECTION_SHADOW | Ein Sichtbarkeitsstrahl zur stärksten Lichtquelle bei einem fehlenden Reflexions-Cacheeintrag. | Verdeckte Nische, Lichtwechsel und Kosten beim Schwenken. |
+| KROM_EXPERIMENT_REFLECTION_MARKERS | Markiert diese fehlenden Einträge magenta. Hat Vorrang vor der Schattenoption. | Reiner Diagnosemodus, bei Bildvergleichen abschalten. |
+
+Die Spiegelhistorie benötigt zwei Puffer mit zusammen etwa 127 MiB bei 1080p
+oder 506 MiB bei 4K zuzüglich Instanzen. Bei unzureichender Puffergröße
+bleibt der Fragmentpfad verfügbar. Die bereits vorhandene gewichtete Auswahl lokaler
+Lichter bleibt erhalten. Der neue Test in `tests/test_gi.cpp` prüft die Gewichtung,
+Verdeckung und den Fall ohne Lichtbeitrag.
+
+## Vulkan-Messung
+
+Linux, NVIDIA GeForce GTX 1660 SUPER, 595.112.07, Release. Isolierte Room-2-Kopie aus
+`projects/DemoProject` auf dem angegebenen Git-Stand. Galeriepfad bei 960 × 540,
+EV 0,5, GI hoch mit Radiance Cascades, TAA, 2× MSAA und Raytracing-Spiegelungen.
+Das ist ein Editor-Test mit fester Simulationszeit. Diese FPS beschreiben die gemessenen
+Bildabstände des Editors, keine isolierte GPU-Zeit und keine Prognose für 1080p.
+
+Je 480 Bilder nach 360 Aufwärmbildern. Die Zeitreihe liest während der Messung keine
+Bilder aus. Die Aufzeichnung der Bildfolgen lief getrennt. Reihenfolge A–B–B–A.
+
+| Lauf | FPS | Median ms | P95 ms |
+|---|---:|---:|---:|
+| A1 Referenz | 195,17 | 5,026 | 5,970 |
+| B1 fünf Versuche | 188,44 | 5,195 | 7,787 |
+| B2 fünf Versuche | 188,15 | 5,177 | 7,622 |
+| A2 Referenz | 192,92 | 5,060 | 7,200 |
+
+Die beiden synchronisierten Referenzaufnahmen und der Versuch starten bei Simulationsbild
+379. Alle Aufnahmen verwenden dieselbe Kamerabahn und dieselbe Würfelbewegung.
+Mittlerer absoluter RGB-Abstand auf der Skala 0 bis 255, jeweils 120 Bilder pro Phase:
+
+| Phase | Referenz gegen Wiederholung | Referenz gegen fünf Versuche |
+|---|---:|---:|
+| Ruhe | 0,1022 | 0,1085 |
+| Fahrt | 0,1001 | 0,0968 |
+| Stopp | 0,0968 | 0,0813 |
+| Bewegung | 0,1004 | 0,0867 |
+
+Beim bewegten Würfel lag der größte Helligkeitsschritt in den 16×16-Testfeldern
+auf der Wand bei 0,283 und 0,290 in den Referenzen sowie 0,254 im Versuch.
+Für den Boden waren es 0,105 und 0,100 gegenüber 0,102. Einzelne Farbkanäle weichen
+zwischen Referenz und Versuch um bis zu 18 Stufen ab. Die Aufnahmen sind nicht
+pixelgleich. Teile der Testwand und des Bodens sind sehr dunkel. Zusätzliche
+helle Flächen, gezielte Reflexionsszenen, DX11 und Einzelmessungen bleiben offen.
+Das frühere Wandflimmern und der nachziehende schwarze Schatten gelten laut Nutzer
+als behoben und dienen zur Regressionskontrolle.
+
+## Kontrolle des neuen Standardbuilds
+
+Die erste Kontrollreihe wurde wegen verschiedener Startbilder verworfen.
+Die Wiederholung mit getrennten warmen Shader-Caches begann in allen vier Läufen
+auf Simulationsbild 379. Gemessen wurde in der Reihenfolge Standard, Referenz,
+Referenz, Standard.
+
+| Build | FPS je Lauf | Mittel der zwei Läufe | P95 in ms je Lauf |
+|---|---|---:|---|
+| Referenz | 189,92 / 200,69 | 195,31 | 10,109 / 5,905 |
+| Standard, alles aus | 195,06 / 196,07 | 195,57 | 9,603 / 7,512 |
+
+Bei dieser Streuung ist weder ein Gewinn noch ein systematischer Verlust nachgewiesen.
+Im Standardbild lagen die mittleren absoluten RGB-Abstände zur Referenz in den vier
+Phasen bei 0,080 / 0,097 / 0,100 / 0,108. Der maximale Helligkeitsschritt in den
+Testfeldern bei Objektbewegung betrug 0,333 an der Wand und 0,105 am Boden.
+Der Wandwert liegt etwas über beiden Referenzläufen. Die Bildprüfung gilt daher
+weiterhin nur für diesen Ausschnitt und ersetzt keine Abnahme auf beiden Backends.
+
+Referenz, Standardbuild und kombinierter Versuch bestanden jeweils alle vier
+CTest-Suiten. Die 13 Python-Tests des Webexports bestanden ebenfalls.
+
+## Wiederholen
+
+1. `krom_editor_loading_tests` für Vulkan und auf Windows zusätzlich
+   `krom_editor_loading_tests_dx11` bauen.
+2. `python tests/prepare_room_gallery.py projects/DemoProject out/room-source` ausführen.
+   Für diese Desktop-Reihe im erzeugten `krom-project.json` unter `settings.rendering`
+   die Werte `ssrRayTraced=true`, `msaaSamples=2` und `postAA="taa"` wählen.
+3. `python tests/capture_gallery.py out/videos --bin BUILD/bin --room out/room-source --fixed-60hz --backend vulkan`.
+   Für Zeitmessungen mit anderem Ausgabeordner und `--timing-only` wiederholen.
+   Für eine Wiederholung mit warmem Cache
+   `--cache VERZEICHNIS_DER_ERSTEN_AUFNAHME` aus demselben Build verwenden.
+   Vor der Aufnahme wird der Würfel kurz bewegt, damit auch der Shader für
+   Bewegungsvektoren vor dem GI-Reset geladen ist. Abgebrochene Reihen verwerfen.
+4. `python tests/compare_rendering.py A/room-vulkan B/room-vulkan` vergleicht Bildfolgen.
+   Für Zeitreihen `--timing` ergänzen. Simulationsstart, Kamerapfad und Einstellungen
+   abgleichen. `tests/gallery_stability.py` und `tests/gallery_room_tiles.py` messen
+   lokale Schwankungen. `tests/gallery_review.py` erzeugt einen visuellen Vergleich.
+   Bei wechselnder Aufwärmdauer die Reihen erneut aufnehmen.
+
+## WebGPU
+
+`KROM_WEB_LIGHTING` als Umgebungsvariable beim Webexport oder als CMake-Cachewert
+beim direkten Build wählen. A ist der Standard, B beendet die Schattenabfrage am
+ersten zulässigen Blocker, C spart Arbeit für leere Gruppen und unnötige Reduktionen,
+D kombiniert B und C. Die Anzahl gestarteter Gruppen bleibt unverändert.
+`python tests/webgpu_lighting_variants.py` benötigt wgpu-py und CMake. Der Test
+verglich die Trefferentscheidung, die Verknüpfungen und sechs Beleuchtungsstufen
+für fünf synthetische Meshgrößen auf der NVIDIA-Karte. Die Puffer waren bitgleich.
+
+Chrome 158, Turing, WebGPU-Zeitstempel. Median in µs pro Dispatch, 20 Messungen
+mit je 20 Dispatches nach vier Aufwärmrunden, wechselnde Reihenfolge.
+
+| Synthetischer Fall | A | B | C | D |
+|---|---:|---:|---:|---:|
+| 32.768 Strahlen, erster Blocker im Blatt mit 64 Dreiecken | 74,54 | 18,36 | 74,48 | 18,28 |
+| Freie Strahlen | 74,62 | 75,27 | 74,38 | 75,62 |
+| propagateLight mit Gruppengrößen wie Room 2 | 20,99 | 21,01 | 20,81 | 20,86 |
+
+Der frühe Abbruch kostet in der freien Szene Zeit. Für C ist der gemessene Vorteil
+bei der Weitergabe klein. Die Kosten der gesamten Lichtberechnung, Webexport,
+480 Browserbilder je Variante und Browser-FPS sind offen. Die ältere Web-Dokumentation
+nennt Unterschiede an Decke, Rampe und Würfelschattenkontur sowie einen fehlenden
+Partikelemitter. Diese Angaben wurden in diesem Versuch nicht erneut überprüft.

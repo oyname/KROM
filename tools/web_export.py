@@ -97,7 +97,7 @@ def shader_manifest():
         shaders[name] = dict(stage=stage, entry="main", profile="WebGPU quality",
             group0=slots, defines={"VERTEX": stage=="vs", "SHADOW": variant=="shadow"},
             sourceHash=hashlib.sha256(source).hexdigest(), wgslHash=hashlib.sha256(wgsl).hexdigest())
-    code = (ROOT/"shaders/web_lighting.wgsl").read_bytes()
+    code = (BUILD/"web_lighting.wgsl").read_bytes()
     shaders["web_lighting"] = dict(profile="WebGPU quality",
         entries=re.findall(r"@(?:fragment|vertex|compute)\s+(?:@workgroup_size\([^)]+\)\s*)?fn (\w+)", code.decode()),
         wgslHash=hashlib.sha256(code).hexdigest())
@@ -259,17 +259,22 @@ def digest(files):
 def build_player(project):
     scripts = {p.relative_to(project): p for d in ("Assets/Scripts", "scripts", "generated")
                for p in (project/d).rglob("*") if p.suffix.lower() in {".cpp", ".cxx", ".h", ".hpp"}}
-    signature = json.dumps([str(project), digest(scripts), str(SDK)])
+    lighting = os.environ.get("KROM_WEB_LIGHTING", "A")
+    if lighting not in ("A", "B", "C", "D"):
+        raise ValueError("KROM_WEB_LIGHTING must be A, B, C or D")
+    signature = json.dumps([str(project), digest(scripts), str(SDK), lighting])
     stamp = BUILD/"player-config.json"
     cache = BUILD/"CMakeCache.txt"
-    if not ((BUILD/"build.ninja").exists() and cache.exists() and stamp.exists()
+    settings = cache.read_text(encoding="utf-8") if cache.exists() else ""
+    if not ((BUILD/"build.ninja").exists() and stamp.exists()
+            and re.search(r"^KROM_WEB_LIGHTING:STRING=" + lighting + "$", settings, re.M)
             and stamp.read_text() == signature
             and re.search(r"^KROM_WEB_PROJECT:[^=]+=" + re.escape(project.as_posix()) + "$",
-                          cache.read_text(encoding="utf-8"), re.M)):
+                          settings, re.M)):
         stamp.unlink(missing_ok=True)
         subprocess.run(["emcmake", "cmake", "-G", "Ninja", "-S", str(ROOT), "-B", str(BUILD),
                         "-DKROM_BUILD_WEBGPU=ON", "-DCMAKE_BUILD_TYPE=Release",
-                        f"-DKROM_WEB_PROJECT={project.as_posix()}"], check=True)
+                        f"-DKROM_WEB_LIGHTING={lighting}", f"-DKROM_WEB_PROJECT={project.as_posix()}"], check=True)
         stamp.write_text(signature)
     progress(2, "Checking player and C++ dependencies")
     # Keep Ninja's dependency checks for engine headers, shaders and build files.

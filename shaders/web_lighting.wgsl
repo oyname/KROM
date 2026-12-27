@@ -541,12 +541,15 @@ fn scatteredLight(o:vec3f,n:vec3f,lane:u32)->vec3f {
 // One cache entry per instanced triangle. Cache the illuminated patch before
 // visibility. Evaluate shadow visibility at the actual hit, not the centroid,
 // so large wall triangles retain all of the projected shadow detail.
+const KROM_EARLY_GROUPS = false;
 var<workgroup> patchSamples:array<vec3f,64>;
 @compute @workgroup_size(64)
 fn updateSurfaces(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32) {
     let inst=instances[group.x];
     let material=paint[inst.material];
     let small=material.span.y<=64u;
+    // Test the whole group before barriers. A partial group must keep all lanes.
+    if(KROM_EARLY_GROUPS && select(group.y*64u,group.y,small)>=material.span.y){return;}
     let start=select(group.y*64u+lane,group.y,small);
     let taps=material.span.z;
     let first=select(0u,lane,small);
@@ -589,6 +592,8 @@ fn updateSurfaces(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_i
             cache[material.span.x+i]=PatchLight(value,value);
         }
     }
+    // Large meshes already wrote their results directly.
+    if(KROM_EARLY_GROUPS && !small){return;}
     // A wall often has only two triangles. Use all lanes for its 64 rays,
     // keeping the integration order deterministic without floating point atomics.
     patchSamples[lane]=total;
@@ -597,7 +602,7 @@ fn updateSurfaces(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_i
         if(lane<stride){patchSamples[lane]+=patchSamples[lane+stride];}
         workgroupBarrier();
     }
-    if(small && lane==0u && start<material.span.y){
+    if(lane==0u && (KROM_EARLY_GROUPS || (small && start<material.span.y))){
         let value=vec4f(material.diffuse.rgb*patchSamples[0]/64.,1);
         cache[material.span.x+start]=PatchLight(value,value);
     }
@@ -606,6 +611,7 @@ fn updateSurfaces(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_i
 @compute @workgroup_size(64)
 fn propagateLight(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32) {
     let m=paint[group.x];
+    if(KROM_EARLY_GROUPS && group.y*64u>=m.span.y){return;}
     let taps=m.span.z;
     for(var i=group.y*64u+lane;i<m.span.y;i+=4096u){
         var secondary=vec3f(0);
@@ -629,7 +635,8 @@ fn overlaps(node:Node,origin:vec3f,inv:vec3f,tMin:f32,tMax:f32)->bool {
 fn inverseRay(d:vec3f)->vec3f {
     return 1/select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
 }
-fn traceMesh(inst:Instance,o:vec3f,d:vec3f,near:f32,far:f32)->Hit {
+const KROM_EARLY_SHADOW = false;
+fn traceMesh(inst:Instance,o:vec3f,d:vec3f,near:f32,far:f32,occlusion:bool)->Hit {
     let a=vec4f(o,1);
     let origin=vec3f(dot(inst.ix,a),dot(inst.iy,a),dot(inst.iz,a));
     let inverse=mat3x3f(inst.ix.xyz,inst.iy.xyz,inst.iz.xyz);
@@ -664,6 +671,9 @@ fn traceMesh(inst:Instance,o:vec3f,d:vec3f,near:f32,far:f32)->Hit {
             let v=dot(ray,q)/det;
             let t=dot(e2,q)/det;
             if(u>=0 && v>=0 && u+v<=1 && t>=near && t<hit.distance){
+                // Occlusion callers only compare distance to far. Keep any future
+                // alpha/transmission rejection ahead of this opaque blocker test.
+                if(KROM_EARLY_SHADOW && occlusion){return Hit(t,vec3f(0),inst.material,0u);}
                 hit.distance=t;
                 hit.normal=normalize(inverse*cross(e1,e2));
                 hit.surface=node.first+i;
@@ -693,7 +703,7 @@ fn sceneHit(o:vec3f,d:vec3f,near:f32,far:f32,occlusion:bool)->Hit {
         for(var i=0u;i<node.count;i++){
             let inst=instances[node.first+i];
             if(occlusion && (inst.flags&2u)!=0u){continue;}
-            let result=traceMesh(inst,o,d,near,hit.distance);
+            let result=traceMesh(inst,o,d,near,hit.distance,occlusion);
             if(occlusion && result.distance<far){return result;}
             if(result.distance<hit.distance){hit=result;}
         }

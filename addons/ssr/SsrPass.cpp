@@ -14,6 +14,7 @@
 #include "rendergraph/CompiledFrame.hpp"
 #include "core/Debug.hpp"
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <string>
 
@@ -426,6 +427,9 @@ float4 TracePixel(int2 pixel)
     const float3 N = OctDecode(nr.xy);
     const float3 R = reflect(V, N);
     float3 Ng = GeometricNormal(pixel, P, -V);
+#if defined(KROM_MIRROR_MOTION) && defined(KROM_SSR_RAY_COMPUTE)
+    const float agreement = dot(Ng,N);
+#endif
     if (dot(Ng, Ng) < 0.5f)
         Ng = N;
     // A normal map can tilt the reflection below the actual surface: such a
@@ -439,7 +443,18 @@ float4 TracePixel(int2 pixel)
     // at grazing angles, scaling with both field of view and resolution.
     const float pixelHeight = 2.0f * abs(ViewDepth(P)) / max(abs(projMatrix[1][1]) * screenSize.y, 1.0f);
     const float bias = max(0.001f, pixelHeight);
-    return TraceReflection(P + Ng * bias, R, nr.z, bias);
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+    // Keep the MSAA footprint and the original minimum hit distance. Do
+    // not add both lifts, which would unnecessarily skip thin geometry.
+    const float3 rayOrigin = P + Ng * max(bias, KromRayLift(P, Ng));
+#else
+    const float3 rayOrigin = P + Ng * bias;
+#endif
+#if defined(KROM_MIRROR_MOTION) && defined(KROM_SSR_RAY_COMPUTE)
+    return TraceReflection(rayOrigin, R, nr.z, bias, pixel, P, Ng, agreement);
+#else
+    return TraceReflection(rayOrigin, R, nr.z, bias);
+#endif
 #else
     const float bias = max(0.01f, ViewDepth(P) * 0.003f);
     const float3 origin = P + Ng * bias;
@@ -620,6 +635,9 @@ void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     bool needs = false;
     if (all(id.xy < uint2(screenSize.xy)))
     {
+#ifdef KROM_MIRROR_MOTION
+        MirrorPrepare(id.xy);
+#endif
         float omitted;
         needs = NeedsRay(int2(id.xy), omitted);
         if (needs)
@@ -679,8 +697,18 @@ float4 main(PSInput IN) : SV_TARGET
 const std::string kTraceHiZPsHlsl = std::string("#define KROM_SSR_HIZ 1\n#include \"krom_platform.hlsl\"\n"
                                                   "#include \"hiz_common.hlsl\"\n") + kTracePsHlsl;
 
-const std::string kRayPsHlsl = "#define KROM_FXC_PREFER_FLOW_CONTROL 1\n#define KROM_SSR_RAY 1\n" + kTracePsHlsl;
-const std::string kRayCachePsHlsl = "#define KROM_SSR_CACHE 1\n" + kRayPsHlsl;
+const std::string kRayPsHlsl =
+#if defined(KROM_EXPERIMENT_RAY_OFFSET)
+    "#define KROM_EXPERIMENT_RAY_OFFSET 1\n"
+#endif
+    "#define KROM_FXC_PREFER_FLOW_CONTROL 1\n#define KROM_SSR_RAY 1\n" + kTracePsHlsl;
+const std::string kRayCachePsHlsl =
+#if defined(KROM_EXPERIMENT_REFLECTION_MARKERS)
+    "#define KROM_REFLECTION_MARKERS 1\n"
+#elif defined(KROM_EXPERIMENT_REFLECTION_SHADOW)
+    "#define KROM_REFLECTION_SHADOW 1\n"
+#endif
+    "#define KROM_SSR_CACHE 1\n" + kRayPsHlsl;
 // Compute path of the ray mode (SsrGpuResources::rayCompute).
 const std::string kRayResetHlsl = R"(
 RWStructuredBuffer<uint> gRayList : register(u1);
@@ -695,14 +723,19 @@ void main()
 )";
 const std::string kRayRowHlsl = "#define KROM_SSR_GROUPS_PER_ROW " + std::to_string(kSsrRayGroupsPerRow) + "u\n";
 const std::string kRayListHlsl = kRayRowHlsl + "#define KROM_SSR_RAY_LIST 1\n" + kRayPsHlsl;
-const std::string kRayOutputPsHlsl = std::string(kCommonHlsl) + R"(
+constexpr const char* kPackedReflectionHlsl = R"(
 #include "krom_platform.hlsl"
 KROM_BUFFER_SRV(StructuredBuffer<uint2>, gRayResult, 8);
 
+float4 UnpackReflection(uint2 v)
+{
+    return float4(f16tof32(v.x), f16tof32(v.x >> 16u), f16tof32(v.y), f16tof32(v.y >> 16u));
+}
+)";
+const std::string kRayOutputPsHlsl = std::string(kCommonHlsl) + kPackedReflectionHlsl + R"(
 float4 main(PSInput IN) : SV_TARGET
 {
-    const uint2 v = gRayResult[uint(IN.pos.y) * uint(screenSize.x) + uint(IN.pos.x)];
-    return float4(f16tof32(v.x), f16tof32(v.x >> 16u), f16tof32(v.y), f16tof32(v.y >> 16u));
+    return UnpackReflection(gRayResult[uint(IN.pos.y) * uint(screenSize.x) + uint(IN.pos.x)]);
 }
 )";
 const std::string kRayOpaquePsHlsl = "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" + kRayCachePsHlsl;
@@ -711,8 +744,11 @@ const std::string kRayOpaquePsHlsl = "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" 
 // depth-aware): SsrFilter along x, SsrComposite along y. Every pixel within the
 // footprint counts. A few taps with gaps between them would copy a single bright
 // hit as a pattern of dots.
-constexpr const char* kFilterHlsl = R"(
+constexpr const char* kTextureReflectionHlsl = R"(
 Texture2D<float4> tReflection      : register(t8);
+float4 LoadReflection(int2 p) { return tReflection.Load(int3(p, 0)); }
+)";
+constexpr const char* kFilterHlsl = R"(
 Texture2D<float4> tNormalRoughness : register(t9);
 Texture2D<float>  tSceneDepth      : register(t12);
 
@@ -807,7 +843,7 @@ float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
         if (any(p < int2(0, 0)) || any(p > maxPixel))
             continue;
         const float4 n2 = tNormalRoughness.Load(int3(p, 0));
-        const float4 sampleValue = tReflection.Load(int3(p, 0));
+        const float4 sampleValue = LoadReflection(p);
         if (!HasOwnDepth(n2) || sampleValue.a < 0.0f)
             continue;
         const float normalW = pow(saturate(dot(N, OctDecode(n2.xy))), 8.0f);
@@ -822,7 +858,7 @@ float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
 }
 )";
 
-const std::string kFilterPsHlsl = std::string(kCommonHlsl) + kFilterHlsl + R"(
+constexpr const char* kHorizontalHlsl = R"(
 float4 main(PSInput IN) : SV_TARGET
 {
     const int2 pixel = int2(IN.pos.xy);
@@ -835,10 +871,12 @@ float4 main(PSInput IN) : SV_TARGET
 }
 )";
 
+const std::string kFilterPsHlsl = std::string(kCommonHlsl) + kTextureReflectionHlsl + kFilterHlsl + kHorizontalHlsl;
+
 // The filtered hit replaces the probe/IBL reflection:
 //   colour += intensity * confidence * (hit * weight - specular light)
 // Written with additive blending into the scene composite.
-const std::string kCompositePsHlsl = std::string(kCommonHlsl) + kFilterHlsl + R"(
+const std::string kCompositePsHlsl = std::string(kCommonHlsl) + kTextureReflectionHlsl + kFilterHlsl + R"(
 Texture2D<float4> tSpecularWeight  : register(t10);
 Texture2D<float4> tSpecularLight   : register(t11);
 
@@ -1060,6 +1098,19 @@ const std::string& SsrFilterShaderSource(bool composite)
     return composite ? kCompositePsHlsl : kFilterPsHlsl;
 }
 
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+const std::string& SsrPackedFilterShaderSource()
+{
+    static const std::string source = std::string(kCommonHlsl) + kPackedReflectionHlsl + R"(
+float4 LoadReflection(int2 p)
+{
+    return UnpackReflection(gRayResult[uint(p.y) * uint(screenSize.x) + uint(p.x)]);
+}
+)" + kFilterHlsl + kHorizontalHlsl;
+    return source;
+}
+#endif
+
 bool SsrRaysWanted(const SsrGpuResources& res) noexcept
 {
     if (!res.settings.enabled || res.settings.intensity <= 0.f || res.settings.traceMode != SsrTraceMode::RayTraced)
@@ -1078,6 +1129,22 @@ PipelineHandle SelectSsrRayPipeline(const PipelineHandle (&pipelines)[SsrGpuReso
         ? pipelines[SsrGpuResources::CachedOpaque] : pipelines[SsrGpuResources::Cached];
 }
 
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+bool SsrMirrorCameraContinuous(const FrameConstants& last, const FrameConstants& now) noexcept
+{
+    float distance2 = 0.f, facing = 0.f;
+    for (int i = 0; i < 3; ++i)
+    {
+        const float delta = last.cameraPosition[i] - now.cameraPosition[i];
+        distance2 += delta * delta;
+        facing += last.cameraForward[i] * now.cameraForward[i];
+    }
+    return distance2 < 0.25f && facing > 0.98f &&
+           std::abs(last.projMatrix[0] - now.projMatrix[0]) < 0.001f &&
+           std::abs(last.projMatrix[5] - now.projMatrix[5]) < 0.001f;
+}
+#endif
+
 bool SsrRayComputeFits(uint32_t width, uint32_t height, uint64_t maxBufferBytes) noexcept
 {
     const uint64_t pixels = static_cast<uint64_t>(width) * height;
@@ -1089,8 +1156,13 @@ std::string SsrRayComputeSource(SsrGpuResources::RayKernel kernel, SsrGpuResourc
     switch (kernel)
     {
     case SsrGpuResources::RayReset: return kRayResetHlsl;
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+    case SsrGpuResources::RayList: return "#define KROM_MIRROR_MOTION 1\n" + kRayListHlsl;
+    default: return kRayRowHlsl + "#define KROM_MIRROR_MOTION 1\n#define KROM_SSR_RAY_COMPUTE 1\n" + SsrTraceShaderSource(SsrTraceMode::RayTraced, variant);
+#else
     case SsrGpuResources::RayList:  return kRayListHlsl;
     default: return kRayRowHlsl + "#define KROM_SSR_RAY_COMPUTE 1\n" + SsrTraceShaderSource(SsrTraceMode::RayTraced, variant);
+#endif
     }
 }
 
@@ -1107,6 +1179,9 @@ static void DestroyRayCompute(IDevice& device, SsrGpuResources& res)
     destroy(res.pipelineRayReset, res.csRayReset);
     destroy(res.pipelineRayList, res.csRayList);
     destroy(res.pipelineRayOutput, res.psRayOutput);
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+    destroy(res.pipelinePackedFilter, res.psPackedFilter);
+#endif
     res.rayCompute = false;
 }
 
@@ -1133,6 +1208,19 @@ static bool CreateRayCompute(IDevice& device, assets::ShaderTargetProfile target
             res.pipelineRayOutput = device.CreatePipeline(FullscreenPipelineDesc(
                 res.vsFullscreen, res.psRayOutput, kInputFormat, Format::Unknown, "SsrRayOutput"));
         ok = res.pipelineRayOutput.IsValid();
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+        // Optional: if compilation fails we can still use the normal copy and texture filter.
+        if (ok)
+        {
+            res.psPackedFilter = CompileSsrShader(device, target, assets::ShaderStage::Fragment,
+                                                  SsrPackedFilterShaderSource().c_str(), "ssr_packed_filter.ps");
+            if (res.psPackedFilter.IsValid())
+                res.pipelinePackedFilter = device.CreatePipeline(FullscreenPipelineDesc(
+                    res.vsFullscreen, res.psPackedFilter, kInputFormat, Format::Unknown, "SsrPackedFilter"));
+            if (!res.pipelinePackedFilter.IsValid())
+                Debug::LogWarning("SsrPass: packed filter unavailable, keeping the texture pass");
+        }
+#endif
     }
     if (!ok)
     {
@@ -1162,6 +1250,11 @@ static void CreateRayFragment(IDevice& device, assets::ShaderTargetProfile targe
 
 static void DestroyRayBuffers(IDevice& device, SsrGpuResources& res)
 {
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+    for (BufferHandle b : { res.mirror.previous, res.mirror.current })
+        if (b.IsValid()) device.DestroyBuffer(b);
+    res.mirror = {};
+#endif
     for (BufferHandle* b : { &res.rayResult, &res.rayList, &res.rayArgs })
         if (b->IsValid()) { device.DestroyBuffer(*b); *b = {}; }
     for (BufferHandle b : res.rayRetired)
@@ -1279,8 +1372,58 @@ static void RebindReflectionTrace(const rendergraph::RGExecContext& ec, const Ss
                                                 true, surface_cache::TracePurpose::Reflections);
 }
 
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+static bool EnsureMirrorHistory(const rendergraph::RGExecContext& ec, SsrGpuResources& res,
+                                uint64_t pixels, uint32_t instances)
+{
+    // Four uint4 records per rigid transform, two per pixel (shaders/reflection_trace.hlsl).
+    auto& history = res.mirror;
+    const uint64_t bytes = pixels * 32u + uint64_t(instances) * 64u;
+    if (bytes <= history.capacity)
+        return true;
+    const auto limit = std::min<uint64_t>(ec.device->GetMaxShaderBufferBytes(), UINT32_MAX);
+    if (bytes > limit || bytes >= history.failedBytes)
+        return false;
+    // Leave room for spawning small batches without reallocating two full frames.
+    const uint64_t rounded = (bytes + 65535u) & ~uint64_t(65535u);
+    BufferDesc desc{};
+    desc.byteSize = rounded <= limit && rounded < history.failedBytes ? rounded : bytes;
+    desc.type = BufferType::Structured;
+    desc.stride = 16;
+    desc.usage = ResourceUsage::UnorderedAccess | ResourceUsage::ShaderResource;
+    desc.access = MemoryAccess::GpuOnly;
+    desc.initialState = ResourceState::ShaderRead;
+    desc.debugName = "SSR_MirrorHistory";
+    const auto a = ec.device->CreateBuffer(desc);
+    if (!a.IsValid())
+    {
+        history.failedBytes = bytes;
+        return false;
+    }
+    const auto b = ec.device->CreateBuffer(desc);
+    if (!b.IsValid())
+    {
+        ec.device->DestroyBuffer(a);
+        history.failedBytes = bytes;
+        return false;
+    }
+    for (BufferHandle old : {history.previous, history.current})
+        if (old.IsValid()) res.rayRetired.push_back(old);
+    res.rayRetiredFence = ec.cmd->GetLastSubmittedFenceValue();
+    const auto failedBytes = history.failedBytes;
+    history = {};
+    history.failedBytes = failedBytes;
+    history.previous = a;
+    history.current = b;
+    history.capacity = desc.byteSize;
+    return true;
+}
+
+
+#endif
+
 static ReflectionTrace BindReflectionTrace(const rendergraph::RGExecContext& ec, SsrGpuResources& res,
-                                          const FrameGraphRuntimeBindings& bindings, uint32_t w, uint32_t h)
+                                          const FrameGraphRuntimeBindings& bindings, uint32_t w, uint32_t h, uint64_t viewKey)
 {
     if (!res.scene || res.settings.traceMode != SsrTraceMode::RayTraced)
         return {};
@@ -1288,13 +1431,34 @@ static ReflectionTrace BindReflectionTrace(const rendergraph::RGExecContext& ec,
     const auto* bvh = data.GetFrameData<scene_bvh::SceneBvhFrameData>();
     if (!bvh || !bvh->world || !bvh->world->ready || !bvh->world->gpu.tlasNodeCount)
         return {};
-    const bool compute = res.rayCompute && SsrRayComputeFits(w, h, ec.device->GetMaxShaderBufferBytes()) &&
+    bool compute = res.rayCompute && SsrRayComputeFits(w, h, ec.device->GetMaxShaderBufferBytes()) &&
                          EnsureRayBuffers(*ec.device, *ec.cmd, res, static_cast<uint64_t>(w) * h);
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+    if (compute)
+        compute = EnsureMirrorHistory(ec, res, uint64_t(w) * h, bvh->world->gpu.instanceCount);
+#else
+    (void)viewKey;
+#endif
     if (!compute && res.rayCompute)
         CreateRayFragment(*ec.device, ShaderCompiler::ResolveTargetProfile(*ec.device), res);
     const auto& pipelines = compute ? res.pipelineRayTrace : res.pipelineRay;
     const ShaderStageMask stage = compute ? ShaderStageMask::Compute : ShaderStageMask::Fragment;
 
+    const auto previousMirror = [&](PipelineHandle pipeline) -> const FrameConstants*
+    {
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+        const auto& last = res.mirror;
+        if (compute && bindings.scene.perFrameConstantsData && last.scene.lock() == bvh->world &&
+            last.frame + 1 == bvh->world->lastFrame && last.viewKey == viewKey &&
+            last.width == w && last.height == h && last.instances == bvh->world->gpu.instanceCount &&
+            last.pool == bvh->world->gpu.uploadedBlasVersion && last.pipeline == pipeline &&
+            SsrMirrorCameraContinuous(last.camera, *bindings.scene.perFrameConstantsData))
+            return &last.camera;
+#else
+        (void)pipeline;
+#endif
+        return nullptr;
+    };
     const auto* frame = data.GetFrameData<surface_cache::SurfaceCacheFrameData>();
     // Each variant stands on its own: one that failed to build does not stop the others.
     const PipelineHandle cached = SelectSsrRayPipeline(pipelines, true, bvh->world->gpu.opaqueOnly);
@@ -1302,7 +1466,7 @@ static ReflectionTrace BindReflectionTrace(const rendergraph::RGExecContext& ec,
         frame->world->scene == bvh->world && frame->world->grid.ready && res.cache->materials.buffer.IsValid())
     {
         if (surface_cache::BindSurfaceCacheForTracing(ec, *res.cache, bindings, *frame->world,
-                                                     stage, w, h, true, surface_cache::TracePurpose::Reflections))
+                                                     stage, w, h, true, surface_cache::TracePurpose::Reflections, previousMirror(cached)))
             return { cached, &*frame->world, bvh->world, compute };
         return {};
     }
@@ -1315,7 +1479,7 @@ static ReflectionTrace BindReflectionTrace(const rendergraph::RGExecContext& ec,
     world.scene = bvh->world;
     if (surface_cache::PrepareTraceMaterials(ec, *res.materialOnly, bindings, res.scene->MaterialIds()) &&
         surface_cache::BindSurfaceCacheForTracing(ec, *res.materialOnly, bindings, world,
-                                                 stage, w, h, true, surface_cache::TracePurpose::Reflections))
+                                                 stage, w, h, true, surface_cache::TracePurpose::Reflections, previousMirror(materialOnly)))
         return { materialOnly, nullptr, bvh->world, compute };
     return {};
 }
@@ -1344,6 +1508,11 @@ static void TraceRayList(const rendergraph::RGExecContext& ec, const SsrGpuResou
     // The backends put a UAV barrier after every dispatch.
     cmd.SetPipeline(res.pipelineRayReset);
     cmd.Dispatch(1u, 1u, 1u);
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+    cmd.TransitionResource(res.mirror.current, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
+    cmd.SetUnorderedAccess(3u, res.mirror.current, stage);
+    cmd.SetShaderResource(4u, res.mirror.previous, stage);
+#endif
     cmd.SetPipeline(res.pipelineRayList);
     cmd.Dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
     cmd.SetUnorderedAccess(2u, BufferHandle::Invalid(), stage);
@@ -1354,6 +1523,11 @@ static void TraceRayList(const rendergraph::RGExecContext& ec, const SsrGpuResou
     cmd.SetPipeline(ray);
     cmd.DispatchIndirect(res.rayArgs, 0u);
     ec.EndGpuPart("Rays", rays);
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+    cmd.SetShaderResource(4u, BufferHandle::Invalid(), stage);
+    cmd.SetUnorderedAccess(3u, BufferHandle::Invalid(), stage);
+    cmd.TransitionResource(res.mirror.current, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
+#endif
 
     cmd.SetUnorderedAccess(0u, BufferHandle::Invalid(), stage);
     cmd.SetUnorderedAccess(1u, BufferHandle::Invalid(), stage);
@@ -1486,6 +1660,12 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
             });
     }
 
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+    // Keep SsrReflection as the graph edge and fallback target. Only execution
+    // knows if this view actually traced with compute. Never reuse another
+    // view's result or infer the active path from the presence of a buffer.
+    const auto packed = std::make_shared<BufferHandle>();
+#endif
     // Trace. The executor opens the render pass itself: the scene depth is read
     // directly and its barrier must come before the render pass (Vulkan).
     {
@@ -1506,8 +1686,15 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
 
         const uint64_t viewKey = ctx.frame.viewKey;
         ctx.callbacks.Register(kExecTrace,
-            [res, rtBindings, w, h, hizToken, viewKey](const rendergraph::RGExecContext& ec)
+            [res, rtBindings, w, h, hizToken, viewKey
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+             , packed
+#endif
+            ](const rendergraph::RGExecContext& ec)
             {
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+                *packed = BufferHandle::Invalid();
+#endif
                 if (!ec.cmd || !ec.device || !ec.resources || !res || !res->initialized)
                     return;
                 const rendergraph::RGResourceID hdrId = FindResourceId(*ec.resources, StandardFrameResources::HDRSceneColor);
@@ -1523,7 +1710,7 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
 #ifdef KROM_SSR_RAYS
                 ReflectionTrace trace;
                 if (rtBindings)
-                    trace = BindReflectionTrace(ec, *res, *rtBindings, w, h);
+                    trace = BindReflectionTrace(ec, *res, *rtBindings, w, h, viewKey);
                 ray = trace.pipeline;
                 rayList = ray.IsValid() && trace.compute;
 #endif
@@ -1539,7 +1726,35 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::ShaderRead);
 #ifdef KROM_SSR_RAYS
                 if (rayList)
+                {
                     TraceRayList(ec, *res, *rtBindings, ray, depth, hdrColor, nr, w, h);
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+                    auto& history = res->mirror;
+                    std::swap(history.current, history.previous);
+                    history.scene.reset();
+                    if (const auto* camera = rtBindings->scene.perFrameConstantsData)
+                    {
+                        history.camera = *camera;
+                        history.scene = trace.scene;
+                        history.viewKey = viewKey;
+                        history.pipeline = ray;
+                        history.frame = trace.scene->lastFrame;
+                        history.pool = trace.scene->gpu.uploadedBlasVersion;
+                        history.instances = trace.scene->gpu.instanceCount;
+                        history.width = w;
+                        history.height = h;
+                    }
+#endif
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+                    // TraceRayList transitioned rayResult from UAV to shader read.
+                    if (res->pipelinePackedFilter.IsValid())
+                    {
+                        *packed = res->rayResult;
+                        ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::DepthWrite);
+                        return;
+                    }
+#endif
+                }
 #endif
                 ICommandList::RenderPassBeginInfo rp{};
                 rp.renderTarget = out;
@@ -1600,7 +1815,11 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
         ctx.recipe.passes.push_back(std::move(pass));
 
         ctx.callbacks.Register(kExecFilter,
-            [res, rtBindings, w, h](const rendergraph::RGExecContext& ec)
+            [res, rtBindings, w, h
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+             , packed
+#endif
+            ](const rendergraph::RGExecContext& ec)
             {
                 if (!ec.cmd || !ec.device || !ec.resources || !res || !res->initialized)
                     return;
@@ -1619,13 +1838,27 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 ec.cmd->BeginRenderPass(rp);
                 ec.cmd->SetViewport(0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f);
                 ec.cmd->SetScissor(0, 0, w, h);
-                ec.cmd->SetPipeline(res->pipelineFilter);
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+                if (packed->IsValid())
+                {
+                    ec.cmd->SetPipeline(res->pipelinePackedFilter);
+                    ec.cmd->SetShaderResource(8u, *packed, ShaderStageMask::Fragment);
+                }
+                else
+#endif
+                {
+                    ec.cmd->SetPipeline(res->pipelineFilter);
+                    ec.cmd->SetShaderResource(TexSlots::PassSRV0, refl, ShaderStageMask::Fragment);
+                }
                 BindPerFrame(ec, rtBindings);
-                ec.cmd->SetShaderResource(TexSlots::PassSRV0, refl, ShaderStageMask::Fragment);
                 ec.cmd->SetShaderResource(TexSlots::PassSRV1, nr, ShaderStageMask::Fragment);
                 ec.cmd->SetShaderResource(TexSlots::BloomTexture, depth, ShaderStageMask::Fragment);
                 ec.cmd->Draw(3u, 1u, 0u, 0u);
                 ec.cmd->EndRenderPass();
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+                if (packed->IsValid())
+                    ec.cmd->SetShaderResource(8u, BufferHandle::Invalid(), ShaderStageMask::Fragment);
+#endif
                 ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::DepthWrite);
             });
     }

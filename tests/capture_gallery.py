@@ -42,12 +42,14 @@ def capture(binary_dir, folder, backend, mask, cache=None, ibl=False, asset_expo
     record(binary_dir, target, backend, config, mask, bool(cache), ibl, asset_export=asset_export, fixed_60hz=fixed_60hz)
 
 
-def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=False, asset_export=None, fixed_60hz=False):
-    exe = binary_dir / ("krom_editor_loading_tests" + ("_dx11" if backend == "dx11" else "") + ".exe")
+def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=False, asset_export=None, fixed_60hz=False, timing_only=False):
+    exe = binary_dir / ("krom_editor_loading_tests" + ("_dx11" if backend == "dx11" else "") + (".exe" if os.name == "nt" else ""))
     env = dict(os.environ, LOCALAPPDATA=str(target / "local"))
     # Adaptive VSync may recreate the Vulkan swapchain under readback load.
     # That skips rendering for one update, duplicating the previous game texture.
-    profile = target / "local/KROM"
+    if os.name != "nt":
+        env["XDG_CONFIG_HOME"] = str(target / "local")
+    profile = target / "local" / ("KROM" if os.name == "nt" else "krom")
     profile.mkdir(parents=True)
     (profile / "editor-preferences.json").write_text('{"presentMode":2}', encoding="utf-8")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -56,6 +58,9 @@ def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=Fals
                     warm_cache=warm_cache, ibl=ibl, room=room,
                     executable_mtime=exe.stat().st_mtime, format="960x540 RGBA8")
     command=[exe,"--gallery",config,target]
+    if timing_only:
+        command.append("--timing-only")
+        metadata["timingOnly"] = True
     if fixed_60hz:
         command.append("--fixed-60hz")
     if asset_export:
@@ -67,9 +72,9 @@ def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=Fals
     with (target / "capture.log").open("wb") as log:
         subprocess.run(command, env=env, cwd=binary_dir,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
-    with (target / "frames.csv").open() as stream:
+    with (target / ("timing.csv" if timing_only else "frames.csv")).open() as stream:
         rows = list(csv.DictReader(stream))
-    if len(rows) != 480 or (target / "960x540.rgba").stat().st_size != 480*960*540*4:
+    if len(rows) != 480 or (not timing_only and (target / "960x540.rgba").stat().st_size != 480*960*540*4):
         raise ValueError(f"{target}: incomplete recording")
     if fixed_60hz:
         metadata.update(simulationHz=60, warmupFrames=int(rows[0]["warmup_frames"]),
@@ -97,26 +102,34 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--bin", type=Path, default=ROOT / "out/desktop/bin")
-    parser.add_argument("--cache", type=Path, help="Reuse shader caches from a previous mask 7 run")
+    parser.add_argument("--cache", type=Path, help="Reuse shader caches from a previous Room or mask 7 run")
     parser.add_argument("--fixed-60hz", action="store_true",
                         help="Advance visual time at 60 Hz and wait for stable lighting")
     parser.add_argument("--asset-export",type=Path,help="Use exported content for texture and mesh loading")
+    parser.add_argument("--backend", choices=("vulkan","dx11"), action="append",
+                        help="Default: both on Windows, Vulkan elsewhere")
+    parser.add_argument("--timing-only", action="store_true", help="Room replay without image readback after warmup")
     parser.add_argument("--room", type=Path, help="Capture an isolated prepare_room_gallery.py project")
     parser.add_argument("--ibl", action="store_true", help="Enable DemoProject sky2 lighting for SSR tests")
     parser.add_argument("--masks", nargs="+", type=int, choices=range(8), default=range(8),
                         help="sum of shadows=1, SSR=2, GI=4")
     args = parser.parse_args()
+    backends = args.backend or (("vulkan","dx11") if os.name == "nt" else ("vulkan",))
+    if args.timing_only and not args.room:
+        parser.error("--timing-only requires --room")
     if args.room:
-        if args.ibl or args.cache or args.masks != range(8):
-            parser.error("--room uses the prepared project's lighting and a fresh shader cache")
-        for api in ("vulkan", "dx11"):
+        if args.ibl or args.masks != range(8):
+            parser.error("--room uses the prepared project's lighting")
+        for api in backends:
             target = args.folder.resolve() / f"room-{api}"
             target.mkdir(parents=True, exist_ok=False)
             project = target / "RoomGallery"
             shutil.copytree(args.room, project, ignore=shutil.ignore_patterns("editor", "shader-bin", "Build"))
-            record(args.bin.resolve(), target, api, project / "krom-project.json", 7, False, True, room=True,
-                   asset_export=args.asset_export, fixed_60hz=args.fixed_60hz)
+            if args.cache:
+                shutil.copytree(args.cache / f"room-{api}" / "RoomGallery/shader-bin", project / "shader-bin")
+            record(args.bin.resolve(), target, api, project / "krom-project.json", 7, bool(args.cache), True, room=True,
+                   asset_export=args.asset_export, fixed_60hz=args.fixed_60hz, timing_only=args.timing_only)
         raise SystemExit(0)
     for value in args.masks:
-        for api in ("vulkan", "dx11"):
+        for api in backends:
             capture(args.bin.resolve(), args.folder.resolve(), api, value, args.cache, args.ibl, args.asset_export, args.fixed_60hz)

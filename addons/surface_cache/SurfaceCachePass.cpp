@@ -298,19 +298,25 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
 // Radiance cache kernels: one source file, one kernel per define
 // (SurfaceCacheGpuResources::CacheKernel order).
+#if defined(KROM_EXPERIMENT_RAY_OFFSET)
+#define KROM_SC_ORIGIN "#define KROM_EXPERIMENT_RAY_OFFSET 1\n"
+#else
+#define KROM_SC_ORIGIN ""
+#endif
 const char* const kCacheKernelHlsl[SurfaceCacheGpuResources::kCacheKernelCount] = {
     "#define SC_KERNEL_BEGIN 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_REGISTER 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define SC_KERNEL_RESOLVE 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define SC_KERNEL_RESOLVE 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_AGE 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_MATERIAL 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_PENDING 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_REGISTER 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_PENDING 1\n#define SC_RELIGHT 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define SC_KERNEL_RESOLVE 1\n#define SC_UNLIT 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define SC_KERNEL_RESOLVE 1\n#define SC_UNLIT 1\n#include \"surface_cache_update.hlsl\"\n",
 };
+#undef KROM_SC_ORIGIN
 // Resolve for shading (package 4): [0] depth, [1] MSAA depth (sample 0).
 const char* const kApplyPsHlsl[2] = {
     "#include \"surface_cache_apply.hlsl\"\n",
@@ -1140,12 +1146,24 @@ void RebindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, const Su
 bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                                 const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
                                 ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField,
-                                TracePurpose purpose)
+                                TracePurpose purpose, const FrameConstants* previousMirror)
 {
     ICommandList& cmd = *ec.cmd;
     const auto scene = purpose == TracePurpose::Reflections ? world.scene->gpu : world.scene->GiGpu();
     const uint32_t flags = withFarField ? BindFarField(cmd, bindings, stage) : 0u;
     SurfaceCacheConstants c = MakeCacheConstants(res, world, width, height, flags);
+#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
+    if (purpose == TracePurpose::Reflections && stage == ShaderStageMask::Compute)
+    {
+        // Reflection rays do not use final gather. Reuse its view fields.
+        c.gatherFrame = scene.instanceCount;
+        c.prevCamera[3] = previousMirror ? 1.f : 0.f;
+        if (previousMirror)
+            std::copy_n(previousMirror->viewProjMatrix, 16u, c.prevViewProj);
+    }
+#else
+    (void)previousMirror;
+#endif
     c.tlasNodeCount = scene.tlasNodeCount;
     c.gatherMaxRayRadiance = MaxRayRadiance(res.settings);
     const BufferHandle cb = NextConstants(*ec.device, res, &c, sizeof(c));

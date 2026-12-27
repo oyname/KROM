@@ -60,17 +60,29 @@ PipelineHandle MakePipeline(IDevice& device, ShaderHandle shader, const char* de
     return device.CreatePipeline(desc);
 }
 
-void ReleaseDispatches(IDevice& device, SkinnedBvhGpu& gpu)
+using DispatchList = std::vector<SkinnedBvhGpu::Dispatch>;
+
+void ReleaseDispatches(IDevice& device, DispatchList& dispatches)
 {
-    for (const SkinnedBvhGpu::Dispatch& d : gpu.dispatches)
+    for (const SkinnedBvhGpu::Dispatch& d : dispatches)
         if (d.constants.IsValid())
             device.DestroyBuffer(d.constants);
-    gpu.dispatches.clear();
+    dispatches.clear();
+}
+
+void ReleaseSchedules(IDevice& device, SkinnedBvhGpu& gpu)
+{
+    ReleaseDispatches(device, gpu.dispatches);
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    ReleaseDispatches(device, gpu.partial);
+    gpu.selected.clear();
+    gpu.usePartial = false;
+#endif
 }
 
 // jobs first..first + count, jobsPerGroup in each group; split where one
 // dispatch may not hold them.
-bool AddDispatches(IDevice& device, SkinnedBvhGpu& gpu, uint32_t first, uint32_t count, uint32_t jobsPerGroup, bool refit)
+bool AddDispatches(IDevice& device, DispatchList& dispatches, uint32_t first, uint32_t count, uint32_t jobsPerGroup, bool refit)
 {
     while (count > 0u)
     {
@@ -91,7 +103,7 @@ bool AddDispatches(IDevice& device, SkinnedBvhGpu& gpu, uint32_t first, uint32_t
             device.DestroyBuffer(cb);
             return false;
         }
-        gpu.dispatches.push_back({ cb, (now + jobsPerGroup - 1u) / jobsPerGroup, refit });
+        dispatches.push_back({ cb, (now + jobsPerGroup - 1u) / jobsPerGroup, refit });
         first += now;
         count -= now;
     }
@@ -106,6 +118,58 @@ bool UploadArray(IDevice& device, BufferHandle& buffer, uint64_t& capacity, cons
     return data.empty() || device.UploadBufferData(buffer, data.data(), data.size() * sizeof(T));
 }
 
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+// Preserve the full schedule as a fallback. Only allocate new constants when
+// the moving subset changes. Adjacent instances share a dispatch per level.
+void SelectChangedJobs(IDevice& device, SkinnedBvhGpu& gpu, const std::vector<collision::GpuBoneMatrix>& bones)
+{
+    gpu.usePartial = false;
+    // A previous extraction can still be waiting for its graph pass. In that
+    // case uploadedBones is not a valid reference for the BLAS on the GPU.
+    if (gpu.pending || gpu.uploadedBones.size() != bones.size() || gpu.entries.size() < 2u)
+        return;
+
+    std::vector<uint8_t> changed;
+    changed.reserve(gpu.entries.size());
+    for (const auto& entry : gpu.entries)
+    {
+        if (entry.firstBone > bones.size() || entry.boneCount > bones.size() - entry.firstBone)
+            return;
+        changed.push_back(std::memcmp(bones.data() + entry.firstBone, gpu.uploadedBones.data() + entry.firstBone,
+                                      entry.boneCount * sizeof(collision::GpuBoneMatrix)) != 0);
+    }
+    if (std::find(changed.begin(), changed.end(), 0u) == changed.end())
+        return;
+
+    if (changed != gpu.selected)
+    {
+        ReleaseDispatches(device, gpu.partial);
+        gpu.selected.clear();
+        for (size_t level = 0; level < gpu.batches.size(); ++level)
+        {
+            const auto& batch = gpu.batches[level];
+            uint32_t first = batch.first;
+            for (size_t i = 0; i < changed.size(); ++i)
+            {
+                if (changed[i] && (i + 1 == changed.size() || !changed[i + 1]))
+                {
+                    if (!AddDispatches(device, gpu.partial, first, batch.ends[i] - first,
+                                       level == 0 ? 1u : kRefitGroup, level != 0))
+                    {
+                        ReleaseDispatches(device, gpu.partial);
+                        return;
+                    }
+                }
+                if (!changed[i])
+                    first = batch.ends[i];
+            }
+        }
+        gpu.selected = std::move(changed);
+    }
+    gpu.usePartial = !gpu.partial.empty();
+}
+#endif
+
 // New set of instances, or the BLAS pool was packed anew: where everything goes.
 bool RebuildJobs(IDevice& device, SkinnedBvhGpu& gpu, const mesh_renderer::MeshSceneBvh& bvh)
 {
@@ -118,12 +182,33 @@ bool RebuildJobs(IDevice& device, SkinnedBvhGpu& gpu, const mesh_renderer::MeshS
     struct Offsets { uint32_t vertex, triangle; };
     std::unordered_map<const collision::SkinnedBvhSource*, Offsets> packed;
 
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    const size_t instanceCount = bvh.SkinnedInstances().size();
+    SkinnedBvhGpu::Batch skinBatch;
+    std::vector<SkinnedBvhGpu::Batch> refitBatches;
+    const auto recordEnds = [&] {
+        skinBatch.ends.push_back(static_cast<uint32_t>(skinJobs.size()));
+        refitBatches.resize(levels.size());
+        for (size_t depth = 0; depth < levels.size(); ++depth)
+        {
+            auto& ends = refitBatches[depth].ends;
+            if (ends.empty())
+                ends.resize(instanceCount);
+            ends[skinBatch.ends.size() - 1] = static_cast<uint32_t>(levels[depth].size());
+        }
+    };
+#endif
     gpu.triangleCount = 0u;
     for (const auto& instance : bvh.SkinnedInstances())
     {
         const uint32_t index = scene.FindInstance(instance.key);
         if (index >= wide.size())
+        {
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+            recordEnds();
+#endif
             continue;
+        }
         const collision::SkinnedBvhSource& source = *instance.source;
         const auto [it, added] = packed.try_emplace(&source, Offsets{ static_cast<uint32_t>(vertices.size()),
                                                                       static_cast<uint32_t>(triangles.size()) });
@@ -137,18 +222,32 @@ bool RebuildJobs(IDevice& device, SkinnedBvhGpu& gpu, const mesh_renderer::MeshS
                                   instance.firstBone, instance.boneCount, skinJobs);
         collision::AppendRefitJobs(scene.WideBlasNodes(), wide[index].blasNodeOffset, wide[index].blasTriangleOffset, levels);
         gpu.triangleCount += count;
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+        recordEnds();
+#endif
     }
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    gpu.batches.clear();
+    gpu.batches.push_back(std::move(skinBatch));
+#endif
 
-    ReleaseDispatches(device, gpu);
+    ReleaseSchedules(device, gpu);
     if (!UploadArray(device, gpu.vertices, gpu.vertexCapacity, vertices, "SceneBvh_SkinVertices") ||
         !UploadArray(device, gpu.triangles, gpu.triangleCapacity, triangles, "SceneBvh_SkinTriangles") ||
         !UploadArray(device, gpu.skinJobs, gpu.skinJobCapacity, skinJobs, "SceneBvh_SkinJobs") ||
-        !AddDispatches(device, gpu, 0u, static_cast<uint32_t>(skinJobs.size()), 1u, false))
+        !AddDispatches(device, gpu.dispatches, 0u, static_cast<uint32_t>(skinJobs.size()), 1u, false))
         return false;
     std::vector<collision::GpuRefitJob> refitJobs;
     for (auto level = levels.rbegin(); level != levels.rend(); ++level)
     {
-        if (!AddDispatches(device, gpu, static_cast<uint32_t>(refitJobs.size()), static_cast<uint32_t>(level->size()),
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+        refitBatches.back().first = static_cast<uint32_t>(refitJobs.size());
+        for (auto& end : refitBatches.back().ends)
+            end += refitBatches.back().first;
+        gpu.batches.push_back(std::move(refitBatches.back()));
+        refitBatches.pop_back();
+#endif
+        if (!AddDispatches(device, gpu.dispatches, static_cast<uint32_t>(refitJobs.size()), static_cast<uint32_t>(level->size()),
                            kRefitGroup, true))
             return false;
         refitJobs.insert(refitJobs.end(), level->begin(), level->end());
@@ -189,7 +288,7 @@ void ReleaseSkinnedBvhPrograms(IDevice& device, SkinnedBvhPrograms& p)
 
 void ReleaseSkinnedBvh(IDevice& device, SkinnedBvhGpu& gpu)
 {
-    ReleaseDispatches(device, gpu);
+    ReleaseSchedules(device, gpu);
     for (const BufferHandle buffer : { gpu.vertices, gpu.triangles, gpu.skinJobs, gpu.refitJobs })
         if (buffer.IsValid())
             device.DestroyBuffer(buffer);
@@ -250,6 +349,9 @@ bool PrepareSkinnedBvh(IDevice& device, SkinnedBvhGpu& gpu, const mesh_renderer:
         gpu.uploadedBones.clear();
         return false;
     }
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    SelectChangedJobs(device, gpu, bones);
+#endif
     gpu.uploadedBones = bones;
     gpu.pending = true;
     return true;
@@ -267,8 +369,13 @@ void DispatchSkinnedBvh(ICommandList& cmd, const SkinnedBvhPrograms& programs, S
     cmd.TransitionResource(blasNodes, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
     // The backends put a UAV barrier after every dispatch: a level reads what
     // the deeper one wrote.
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    const auto& dispatches = gpu.usePartial ? gpu.partial : gpu.dispatches;
+#else
+    const auto& dispatches = gpu.dispatches;
+#endif
     int bound = -1;
-    for (const SkinnedBvhGpu::Dispatch& d : gpu.dispatches)
+    for (const SkinnedBvhGpu::Dispatch& d : dispatches)
     {
         if (bound != (d.refit ? 1 : 0))
         {

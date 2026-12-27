@@ -370,6 +370,61 @@ void main(uint3 id : SV_DispatchThreadID)
     });
 }
 
+// Two equal-distance lamps contribute in a 1:3 ratio. Stub only the random
+// draw and visibility query so this exercises the production sampling code.
+void TestScLocalLightChoice(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "ScLocalLightChoiceCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(
+RWStructuredBuffer<uint> values : register(u0);
+RWStructuredBuffer<uint> queries : register(u1);
+struct Lamp { float4 positionWS, directionWS, colorIntensity, params; };
+static Lamp lights[4];
+static const uint lightCount = 4u, scTlasNodeCount = 1u;
+static bool gBvhIgnoreFrontFaces = false;
+struct TraceStats { uint rays; };
+float ScRandom(inout uint seed) { return (float(seed) + 0.5f) / 64.0f; }
+bool TraceAny(float3 p, float3 L, float tMin, float tMax, uint nodes, inout TraceStats stats)
+{
+    stats.rays += gBvhIgnoreFrontFaces && abs(tMax - 0.999f) < 1e-5f ? 1u : 100u;
+    return L.x < 0.0f;
+}
+#include "surface_cache_lighting.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+    {
+        lights[i].positionWS = float4(i == 3u ? -0.6f : 0.6f, 0.8f, 0, 1);
+        lights[i].directionWS = float4(0, -1, 0, 0);
+        lights[i].colorIntensity = float4(1, 1, 1, i == 3u ? 3 : 1);
+        lights[i].params = float4(0, 0, 2, 1);
+    }
+    lights[0].params.w = 0;    // directional
+    lights[2].params.z = 0.5f; // outside range
+    uint seed = id.x % 64u;
+    TraceStats stats = (TraceStats)0;
+    const float3 n = float3(0, id.x < 64u ? 1 : -1, 0);
+    const float3 e = ScLocalLightsSampled(float3(0, 0, 0), n, seed, stats);
+    // 4 * cos(theta) * window = 4 * 0.8 * (15/16)^2.
+    values[id.x] = all(abs(e - (id.x < 16u ? 2.8125f : 0.0f)) < 1e-5f) ? 1u : 0u;
+    queries[id.x] = gBvhIgnoreFrontFaces ? 100u : stats.rays;
+}
+)";
+    RunGiUintPair(ctx, cs, 128u, 2u, [&](const uint32_t* values, const uint32_t* queries)
+    {
+        for (uint32_t i = 0u; i < 128u; ++i)
+        {
+            CHECK_EQ(ctx, values[i], 1u);
+            CHECK_EQ(ctx, queries[i], i < 64u ? 1u : 0u);
+        }
+    });
+}
+
 // Sample the shader's ray distribution before folding onto a surface.
 // Both equal-area coordinates should explore at least seven of eight
 // bands over 16 frames, regardless of spatial phase or frame wrap.
@@ -7471,9 +7526,43 @@ void TestSkinnedMeshSceneBvh(test::TestContext& ctx)
     CHECK_EQ(ctx, bvh.Scene().BlasPoolVersion(), pool);
     CHECK(ctx, bvh.Scene().GeometryVersion() != geometry);
     CHECK(ctx, bvh.Scene().Changes().empty());
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    // Palette retry invalidated the reference, so both instances must run.
+    CHECK(ctx, !gpu.usePartial);
+    gpu.pending = false;
+    world.Get<SkinComponent>(figures[1])->bonePalette = RandomPose(rng, 3u);
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && gpu.usePartial);
+    CHECK(ctx, gpu.selected.size() == 2u && gpu.selected.front() != gpu.selected.back());
+    CHECK(ctx, gpu.partial.size() == gpu.dispatches.size() && !gpu.partial.empty());
+    if (!gpu.partial.empty())
+    {
+        CHECK(ctx, gpu.partial.front().groups * 2u == gpu.dispatches.front().groups);
+        CHECK(ctx, !gpu.partial.front().refit && gpu.partial.back().refit);
+        const auto reused = gpu.partial.front().constants;
+        gpu.pending = false;
+        world.Get<SkinComponent>(figures[1])->bonePalette = RandomPose(rng, 3u);
+        update();
+        CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && gpu.usePartial);
+        CHECK(ctx, !gpu.partial.empty() && gpu.partial.front().constants == reused);
+    }
+    // A second extraction before dispatch must not lose the first change.
+    world.Get<SkinComponent>(figures[0])->bonePalette = RandomPose(rng, 3u);
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && !gpu.usePartial);
+    gpu.pending = false;
+    world.Get<SkinComponent>(figures[0])->bonePalette = RandomPose(rng, 3u);
+    update();
+    device.failAfter = 1; // bones succeed but new partial constants fail
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && !gpu.usePartial);
+    CHECK(ctx, gpu.partial.empty() && gpu.dispatches.front().constants == jobs);
+#endif
     // The pool was uploaded again (bind pose): skin again though nothing moved.
     gpu.pending = false;
     CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 2u) && gpu.pending);
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    CHECK(ctx, !gpu.usePartial && gpu.partial.empty());
+#endif
 
     // One casts no shadow, the other goes.
     world.Get<MeshComponent>(figures[0])->castShadows = false;
@@ -7686,6 +7775,7 @@ int RunGiTests()
          .Add("Surface cache: partition keys and occlusion history at every scale", TestScPartition)
          .Add("Surface cache: bounded hit refresh and rotation", TestScRayDistribution)
          .Add("Surface cache: retention and collision chains under pressure", TestScCachePressure)
+         .Add("Surface cache: weighted lamp choice, occlusion and zero contribution", TestScLocalLightChoice)
          .Add("Radiance cascades: temporal ray coverage", TestRcRayCoverage)
          .Add("Radiance cascades: surface taps on slopes and arcs", TestRcSurfaceTaps)
          .Add("Radiance cascades: sparse ray layout and RGB9E5", TestRcRayStorage)

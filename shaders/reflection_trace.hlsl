@@ -64,6 +64,59 @@ float3 ReflectionIrradiance(float3 p, float3 n)
 #else
     float3 indirect = ScFarFieldIrradiance(p, n);
 #endif
+#ifdef KROM_REFLECTION_MARKERS
+    // Diagnostic only. Negative irradiance is a sentinel at the call site
+    // so the marker stays visible even on black or emissive materials.
+    return -1.0f;
+#elif defined(KROM_REFLECTION_SHADOW)
+    // Keep the brightest contribution separate. Accumulating the rest directly
+    // avoids cancellation when a very bright source is occluded.
+    float3 strongest = 0.0f;
+    float weight = 0.0f;
+    uint chosen = 0u;
+    [loop] for (uint j = 0u; j < min(lightCount, 7u); ++j)
+    {
+        float3 contribution;
+        if (lights[j].params.w < 0.5f)
+        {
+            const float cosine = saturate(dot(n, normalize(-lights[j].positionWS.xyz)));
+            contribution = lights[j].colorIntensity.rgb * (lights[j].colorIntensity.w * cosine);
+        }
+        else
+        {
+            float3 L;
+            float dist;
+            contribution = ScLocalLightIrradiance(j, p, n, L, dist);
+        }
+        const float candidate = dot(contribution, float3(0.2126f, 0.7152f, 0.0722f));
+        if (candidate > weight)
+        {
+            indirect += strongest;
+            strongest = contribution;
+            chosen = j;
+            weight = candidate;
+        }
+        else
+            indirect += contribution;
+    }
+    [branch] if (weight > 0.0f)
+    {
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+        const float3 origin = KromOffsetRayOrigin(p, n);
+#else
+        const float3 origin = p + n * 0.001f;
+#endif
+        const bool sun = lights[chosen].params.w < 0.5f;
+        const float3 toLight = sun ? -lights[chosen].positionWS.xyz : lights[chosen].positionWS.xyz - origin;
+        const float limit = sun ? 1e30f : length(toLight) - 0.001f;
+        if (limit <= 0.0f)
+            return indirect + strongest;
+        TraceStats stats = TraceStatsZero();
+        if (!TraceShadow(origin, normalize(toLight), 0.0f, limit, scTlasNodeCount, stats))
+            indirect += strongest;
+    }
+    return indirect;
+#else
     // A newly exposed surface may have no cache entry yet. Use analytic
     // lighting without launching a second set of rays towards the lights.
     [loop] for (uint i = 0; i < min(lightCount, 7u); ++i)
@@ -81,9 +134,98 @@ float3 ReflectionIrradiance(float3 p, float3 n)
         }
     }
     return indirect;
+#endif
 }
 
+#ifdef KROM_MIRROR_MOTION
+// The compute ray list invalidates every pixel, including misses and
+// omitted rays. The trace dispatch then repopulates eligible pixels only.
+// scGatherFrame holds the reflection instance count in these two kernels.
+RWStructuredBuffer<uint4> gMirrorNext : register(u3);
+uint MirrorAddress(uint2 pixel)
+{
+    return 4u * scGatherFrame + 2u * (pixel.y * uint(screenSize.x) + pixel.x);
+}
+#ifdef KROM_SSR_RAY_LIST
+void MirrorPrepare(uint2 pixel)
+{
+    gMirrorNext[MirrorAddress(pixel)] = uint4(0u, 0u, 0u, 0u);
+    const uint width = uint(screenSize.x);
+    const uint pixels = width * uint(screenSize.y);
+    for (uint id = pixel.y * width + pixel.x; id < scGatherFrame; id += pixels)
+    {
+        const BvhInstance inst = gInstances[id];
+        gMirrorNext[4u * id] = uint4(inst.entity, inst.submesh, inst.blasTriangleOffset, inst.materialId);
+        [unroll] for (uint i = 0u; i < 3u; ++i)
+            gMirrorNext[4u * id + 1u + i] = asuint(inst.objectToWorld[i]);
+    }
+}
+#elif defined(KROM_SSR_RAY_COMPUTE)
+KROM_BUFFER_SRV(StructuredBuffer<uint4>, gMirrorLast, 4);
+
+float4 MirrorResolve(int2 pixel, float3 planePoint, float3 planeN, float3 hitPoint, TraceHit hit, float4 value)
+{
+    const BvhInstance inst = gInstances[hit.instance];
+    // Skinned objects are shadow-only in the GI tree. A rigid transform
+    // cannot reconstruct deformed vertices. Alpha-tested holes also move.
+    if ((inst.flags & (64u | 8u)) != 0u || value.a < 0.95f)
+        return value;
+    const uint id = MirrorAddress(uint2(pixel));
+    const uint2 packed = f32tof16(value.xz) | (f32tof16(value.yw) << 16u);
+    const float planeD = dot(planeN, planePoint);
+    // Keep only one raw frame. Accumulating the filtered value would
+    // compound the final TAA's history and lengthen trails after stopping.
+    gMirrorNext[id] = uint4(hit.instance + 1u, hit.triangleIndex, packed);
+    gMirrorNext[id+1u] = asuint(float4(planeN, planeD));
+    if (scPrevCamera.w < 0.5f)
+        return value;
+
+    const uint row = 4u * hit.instance;
+    if (any(gMirrorLast[row] != uint4(inst.entity, inst.submesh, inst.blasTriangleOffset, inst.materialId)))
+        return value;
+    float4 local = float4(0, 0, 0, 1);
+    float3 lastHit;
+    [unroll] for (uint i = 0u; i < 3u; ++i)
+        local[i] = dot(inst.worldToObject[i], float4(hitPoint, 1.0f));
+    [unroll] for (uint j = 0u; j < 3u; ++j)
+        lastHit[j] = dot(asfloat(gMirrorLast[row + 1u + j]), local);
+
+    // Reproject the virtual image behind a fixed planar mirror. This is
+    // equivalent to subtracting current-minus-previous UV from current UV.
+    // Anchor the current virtual hit on the actual eye ray. Mirroring
+    // hitPoint directly would also reflect the origin bias and shift
+    // the sampled pixel even with a static camera and a static surface.
+    const float3 eyeRay = normalize(planePoint - cameraPositionWS.xyz);
+    const float3 image = planePoint + eyeRay * hit.t + reflect(lastHit - hitPoint, planeN);
+    const float4 clip = mul(scPrevViewProj, float4(image, 1.0f));
+    if (!(clip.w > 1e-5f))
+        return value;
+    const float2 uv = float2(0.5f, -0.5f) * clip.xy / clip.w + 0.5f;
+    if (!(all(uv >= 0.0f) && all(uv < 1.0f)))
+        return value;
+    const uint old = MirrorAddress(min(uint2(uv * screenSize.xy), uint2(screenSize.xy) - 1u));
+    const uint4 sampleData = gMirrorLast[old];
+    if (any(sampleData.xy != uint2(hit.instance + 1u, hit.triangleIndex)))
+        return value;
+    const float4 plane = asfloat(gMirrorLast[old+1u]);
+    if (dot(plane.xyz, planeN) < 0.99995f || abs(dot(plane.xyz, planePoint) - plane.w) > 0.002f)
+        return value;
+    const float4 previous = float4(f16tof32(sampleData.zw & 65535u), f16tof32(sampleData.zw >> 16u)).xzyw;
+    // Do not drag a changing highlight or cached illumination onto the
+    // newly visible surface. Confidence remains that of the current ray.
+    if (any(abs(previous - value) > 0.025f))
+        return value;
+    return float4(lerp(value.rgb, previous.rgb, 0.25f), value.a);
+}
+#endif
+#endif
+
+#if defined(KROM_MIRROR_MOTION) && defined(KROM_SSR_RAY_COMPUTE)
+float4 TraceReflection(float3 origin, float3 R, float roughness, float bias,
+                       int2 mirrorPixel, float3 mirrorPoint, float3 mirrorNormal, float normalAgreement)
+#else
 float4 TraceReflection(float3 origin, float3 R, float roughness, float bias)
+#endif
 {
     TraceStats stats = TraceStatsZero();
     TraceHit hit;
@@ -120,10 +262,21 @@ float4 TraceReflection(float3 origin, float3 R, float roughness, float bias)
             albedo = gMaterials[2u * id].rgb;
             emission = gMaterials[2u * id + 1u].rgb;
         }
+#ifdef KROM_REFLECTION_MARKERS
+        const float3 irradiance = ReflectionIrradiance(p, n);
+        const float3 fallback = irradiance.x < 0.0f ? float3(8, 0, 8) : emission + albedo * irradiance / SC_PI;
+        color = lerp(fallback, color, visible);
+#else
         color = lerp(emission + albedo * ReflectionIrradiance(p, n) / SC_PI, color, visible);
+#endif
     }
     color = max(color, 0.0f);
     const float confidence = (1.0f - smoothstep(0.9f, 1.0f, hit.t / ssrMaxDistance)) *
                              (1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, roughness));
-    return float4(color * (confidence / (1.0f + Luminance(color))), confidence);
+    const float4 result = float4(color * (confidence / (1.0f + Luminance(color))), confidence);
+#if defined(KROM_MIRROR_MOTION) && defined(KROM_SSR_RAY_COMPUTE)
+    [branch] if (roughness <= 0.1f && normalAgreement > 0.99995f)
+        return MirrorResolve(mirrorPixel, mirrorPoint, mirrorNormal, p, hit, result);
+#endif
+    return result;
 }
