@@ -601,6 +601,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             json += ",\"build\":" + JsonQuote(build);
             json += ",\"playing\":" + std::string(m_playActive ? "true" : "false");
             json += ",\"paused\":" + std::string(m_playPaused ? "true" : "false");
+            const auto& schedule = m_editorState.viewSchedule;
+            using renderer::addons::editor::ViewActivity;
+            json += ",\"onDemand\":" + std::string(schedule.enabled ? "true" : "false");
+            json += ",\"viewActivity\":" + JsonQuote(schedule.activity == ViewActivity::Idle ? "Idle" :
+                schedule.activity == ViewActivity::Interactive ? "Interactive" : "Realtime");
+            json += ",\"reuseSceneTarget\":" + std::string(schedule.reused ? "true" : "false");
+            json += ",\"realtimeReason\":" + JsonQuote(schedule.reason);
             json += ",\"sceneEntities\":" + std::to_string(entities);
             json += ",\"sceneView\":{\"width\":" + std::to_string(m_sceneView.width) +
                     ",\"height\":" + std::to_string(m_sceneView.height) + "}";
@@ -2235,6 +2242,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
                                    ",\"contactShadowBvhAvailable\":" +
                                    (m_contactShadowResources && m_contactShadowResources->bvhReady ? "true" : "false") +
+                                   ",\"onDemand\":" + (m_editorState.viewSchedule.enabled ? "true" : "false") +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") +
                                    ",\"automaticMeshLod\":" + (EffectiveMeshLodPixels() > 0.f ? "true" : "false") +
@@ -2256,6 +2264,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "two rendered frames.",
         R"j({"type":"object","properties":{)j"
         R"j("reset":{"type":"boolean","description":"Back to the project's values (other arguments are ignored)"},)j"
+        R"j("onDemand":{"type":"boolean","description":"Experimental static viewport reuse, session only, default false"},)j"
         R"j("sunShadowResolution":{"type":"integer","enum":[256,512,1024,2048,4096]},)j"
         R"j("localShadowResolution":{"type":"integer","enum":[256,512,1024,2048,4096]},)j"
         R"j("shadowFilter":{"type":"string","enum":["none","pcf3x3","pcf5x5","poisson","pcss","pcf7x7"]},)j"
@@ -2277,6 +2286,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 auto& live = LiveRenderSettings();
                 if (call.ArgBool("reset", false))
                 {
+                    m_editorState.viewSchedule = {};
                     ApplyProjectRenderSettings();
                     engine::addons::shadow::SetShadowMaskEnabled(engine::addons::shadow::ShadowMaskEnabledByDefault());
                 }
@@ -2353,6 +2363,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     }
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
+                    m_editorState.viewSchedule.enabled = call.ArgBool("onDemand", m_editorState.viewSchedule.enabled);
+                    m_editorState.viewSchedule.activity = renderer::addons::editor::ViewActivity::Realtime;
                     m_editorState.gpuOcclusion = call.ArgBool("occlusionCulling", m_editorState.gpuOcclusion);
                     m_editorState.gpuMeshletCulling = call.ArgBool("meshletCulling", m_editorState.gpuMeshletCulling);
                     if (m_editorState.gpuMeshletCulling && call.ArgBool("meshletCulling", false))
@@ -2367,6 +2379,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
                                    ",\"ssrTrace\":" + (m_editorState.ssrRayTraced ? "\"raytraced\"" : m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") +
                                    ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
+                                   ",\"onDemand\":" + (m_editorState.viewSchedule.enabled ? "true" : "false") +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") + "}"));
             return true;

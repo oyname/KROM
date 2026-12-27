@@ -56,3 +56,7 @@ Echtzeit bleibt bei dynamischen Szenen und temporalen Verfahren aktiv. Interakti
 zeichnet nach Eingaben noch 350 ms weiter. In Ruhe bleiben UI und Bildausgabe aktiv,
 die Szene wird mindestens zweimal pro Sekunde aktualisiert. Die CPU bereitet die
 Szene weiter vor. Bis zur Bildfolgenprüfung bleibt die Option standardmäßig aus.
+
+MCP render_settings_set / render_settings_get use onDemand. editor_status reports
+viewActivity, reuseSceneTarget and realtimeReason. Reset disables the experiment.
+MCP meldet den Zustand und den Grund für Echtzeit über editor_status. Reset schaltet die Option aus.

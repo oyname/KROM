@@ -112,6 +112,8 @@ enum class ViewActivity { Realtime, Interactive, Idle };
 struct ViewSchedule
 {
     bool enabled = false;
+    bool reused = false;
+    const char* reason = "disabled";
     ViewActivity activity = ViewActivity::Realtime;
     double settleUntil = 0, refreshAt = 0;
     uint64_t previous = 0;

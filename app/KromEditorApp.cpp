@@ -4105,6 +4105,11 @@ int KromEditorApp::Run(IAppScene& scene)
                 ui.tonemap.exposureMode == renderer::addons::forward::ExposureMode::Auto ||
                 (m_tonemapSettings && m_tonemapSettings->exposureMode == renderer::addons::forward::ExposureMode::Auto) ||
                 ui.materialAssetLoadInFlight || view.materialOverride.material.IsValid();
+            schedule.reason = !sceneInPanel || !drawEditorView || gameInPanel ? "view" :
+                m_playActive ? "play" : sceneLoading || shadersCompiling ? "loading" :
+                offscreenRequestCount ? "offscreen" : ui.surfaceCacheEnabled ? "gi" :
+                ui.ssrEnabled ? "ssr" : ui.gtaoSettings.enabled ? "gtao" : ui.gpuOcclusion ? "occlusion" :
+                realtime ? "temporal-or-preview" : "";
             const bool input = ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown() || io.MouseWheel != 0 ||
                 io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || ImGui::GetDragDropPayload();
             uint64_t signature = 14695981039346656037ull;
@@ -4119,12 +4124,17 @@ int KromEditorApp::Run(IAppScene& scene)
                 hash(view.sceneOutputWidth); hash(view.sceneOutputHeight); hash(view.debugFlags); hash(view.clearColor);
                 hash(view.backgroundMode); hash(ui.selectedEntity.value); hash(ui.showSelectionOutline);
                 hash(ui.snap.showGrid); hash(ui.showEditorIcons); hash(ui.gizmoMode); hash(ui.tonemap.exposureEv);
+                hash(ui.tonemap); hash(ui.shading); hash(ui.environmentEnableIBL);
                 hash(ui.environmentIntensity); hash(ui.msaaSamples); hash(ui.postAA);
                 for (auto id : ui.multiSelection) hash(id.value);
                 world.ForEachAlive([&](EntityID id) {
                     if (renderer::addons::editor::IsEditorRuntimeEntity(*m_editorFrameCtx, id)) return;
                     if (world.Has<AnimationPlayerComponent>(id) || world.Has<ParticleEmitterComponent>(id))
+                    {
+                        schedule.reason = "animation-or-particles";
                         realtime = true;
+                    }
+                    if (const auto* light = world.Get<LightComponent>(id)) hash(*light);
                     hash(id.value);
                     if (const auto* transform = world.Get<WorldTransformComponent>(id)) hash(transform->matrix);
                     if (const auto* active = world.Get<ActiveComponent>(id)) hash(active->active);
@@ -4154,9 +4164,16 @@ int KromEditorApp::Run(IAppScene& scene)
                     hash(handle.value); hash(asset.geometryRevision); hash(asset.state);
                 });
             }
-            frameCallbacks.reuseSceneTarget = schedule.Reuse(ImGui::GetTime(), signature, input, realtime);
+            if (realtime && !*schedule.reason) schedule.reason = "dynamic-material";
+            schedule.reused = schedule.Reuse(ImGui::GetTime(), signature, input, realtime);
+            frameCallbacks.reuseSceneTarget = schedule.reused;
         }
-        else schedule.activity = renderer::addons::editor::ViewActivity::Realtime;
+        else
+        {
+            schedule.reused = false;
+            schedule.reason = "disabled";
+            schedule.activity = renderer::addons::editor::ViewActivity::Realtime;
+        }
 #endif
         if (!m_renderLoop.Tick(*m_world, m_materialSystem, view, m_timing, frameCallbacks, activeOffscreenRequests))
         {
