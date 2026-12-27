@@ -1376,7 +1376,7 @@ static void RebindReflectionTrace(const rendergraph::RGExecContext& ec, const Ss
 static bool EnsureMirrorHistory(const rendergraph::RGExecContext& ec, SsrGpuResources& res,
                                 uint64_t pixels, uint32_t instances)
 {
-    // Four uint4 records per rigid transform, two per pixel (shaders/reflection_trace.hlsl).
+    // Sixteen words per rigid transform, eight per pixel (shaders/reflection_trace.hlsl).
     auto& history = res.mirror;
     const uint64_t bytes = pixels * 32u + uint64_t(instances) * 64u;
     if (bytes <= history.capacity)
@@ -1389,7 +1389,7 @@ static bool EnsureMirrorHistory(const rendergraph::RGExecContext& ec, SsrGpuReso
     BufferDesc desc{};
     desc.byteSize = rounded <= limit && rounded < history.failedBytes ? rounded : bytes;
     desc.type = BufferType::Structured;
-    desc.stride = 16;
+    desc.stride = sizeof(uint32_t);
     desc.usage = ResourceUsage::UnorderedAccess | ResourceUsage::ShaderResource;
     desc.access = MemoryAccess::GpuOnly;
     desc.initialState = ResourceState::ShaderRead;

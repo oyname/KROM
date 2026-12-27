@@ -7576,6 +7576,35 @@ void TestSkinnedMeshSceneBvh(test::TestContext& ctx)
     CHECK(ctx, bvh.SkinnedInstances().empty() && bvh.Bones().empty());
     CHECK_EQ(ctx, bvh.Scene().InstanceCount(), 0u);
     CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 2u) && !gpu.pending && !gpu.vertices.IsValid() && gpu.dispatches.empty());
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    EntityID crowd[32];
+    for (auto& figure : crowd)
+    {
+        figure = scene.CreateEntity("Crowd");
+        world.Add<MeshComponent>(figure, mesh);
+        world.Add<SkinComponent>(figure).bonePalette = RandomPose(rng, 3u);
+    }
+    scene.PropagateTransforms();
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 3u) && gpu.pending && gpu.entries.size() == 32u);
+    for (const unsigned moving : { 1u, 8u, 8u, 32u, 1u })
+    {
+        gpu.pending = false;
+        for (unsigned i = 0; i < 32u; i += 32u / moving)
+            world.Get<SkinComponent>(crowd[i])->bonePalette = RandomPose(rng, 3u);
+        update();
+        CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 3u) && gpu.pending);
+        CHECK(ctx, gpu.usePartial == (moving < 32u));
+        if (moving < 32u)
+            CHECK(ctx, std::count(gpu.selected.begin(), gpu.selected.end(), 1u) == moving);
+        unsigned skinGroups = 0u;
+        for (const auto& job : gpu.usePartial ? gpu.partial : gpu.dispatches)
+            if (!job.refit)
+                skinGroups += job.groups;
+        CHECK(ctx, !gpu.dispatches.empty() && skinGroups * 32u == gpu.dispatches.front().groups * moving);
+    }
+    sb::ReleaseSkinnedBvh(device, gpu);
+#endif
     device.Shutdown();
 }
 

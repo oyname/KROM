@@ -2578,7 +2578,9 @@ struct EditorLoadingSmokeTest final : IAppScene
     }
 
     std::filesystem::path galleryDir;
-    std::ofstream galleryLog, galleryPixels;
+    std::ofstream galleryLog, galleryPixels, galleryGpu;
+    uint64_t lastGpuFrame = 0;
+    uint64_t firstMeasuredFrame = 0;
     static constexpr int kGalleryWarmup = 360;
     int galleryFrame = -30;
     bool galleryFixed = false;
@@ -2687,6 +2689,21 @@ struct EditorLoadingSmokeTest final : IAppScene
                 const auto time = std::chrono::steady_clock::now() - shaderWaitStart;
                 const auto& stats = render.GetStats();
                 const auto& shadow = stats.shadowPass;
+                if (galleryGpu.is_open())
+                {
+                    if (galleryFrame == 1) firstMeasuredFrame = render.GetDevice()->GetGpuTimestampFrameId();
+                    // Timestamps arrive asynchronously. Keep their own frame IDs
+                    // and exclude warmup, stale and duplicate samples.
+                    const auto report = render.GetGpuPassTimings();
+                    const auto& sample = report.lastFrame;
+                    if (sample.frameId >= firstMeasuredFrame && sample.frameId > lastGpuFrame)
+                    {
+                        lastGpuFrame = sample.frameId;
+                        for (const auto& [name, ms] : sample.passes)
+                            galleryGpu << sample.frameId << '\t' << name << '\t' << ms << '\n';
+                        if (!galleryGpu) return fail("write GPU pass timings");
+                    }
+                }
                 galleryLog << galleryFrame - 1 << ',';
                 if (galleryTimingOnly) galleryLog << std::fixed << std::chrono::duration<double, std::milli>(time).count();
                 else galleryLog << std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
@@ -4410,7 +4427,20 @@ struct EditorLoadingSmokeTest final : IAppScene
                 app.m_projectBackend = SelectAppBackend();
                 Check(app.SaveProjectFile(false), "save external project with test renderer");
             }
+            const bool measureGpu = galleryTimingOnly && std::getenv("KROM_PERF_GPU_PASSES");
+            if (measureGpu)
+            {
+                galleryGpu.open(galleryDir / "gpu.tsv");
+                galleryGpu << "gpu_frame\tpass\tms\n";
+                Check(bool(galleryGpu), "open GPU pass timings");
+                app.m_mcpGpuTimingUsers.fetch_add(1u);
+            }
             if (failures == 0) Check(app.Run(*this) == 0, "editor loop completed without crash");
+            if (measureGpu)
+            {
+                app.m_mcpGpuTimingUsers.fetch_sub(1u);
+                Check(lastGpuFrame != 0, "GPU pass timestamps available");
+            }
             if (!switchProject.empty()) Check(switches == 10 && !readyFrames, "ten project switches completed");
         }
         app.Shutdown();

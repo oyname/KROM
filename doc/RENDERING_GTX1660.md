@@ -1,7 +1,7 @@
 # Rendering-Versuche auf der GTX 1660 SUPER
 
 Stand 27.12.2026, Referenz 49df4f0. Alle Versuche sind standardmäßig aus.
-Bei gemeinsamer Aktivierung aller fünf Desktop-Änderungen fiel die Bildrate in Room 2
+In der ersten Messreihe bei gemeinsamer Aktivierung aller fünf Desktop-Änderungen fiel die Bildrate in Room 2
 um rund 3 %. Diese Kombination ist für die Auslieferung gesperrt, bis der Verlust
 behoben und die Bildqualität auf beiden Desktop-Backends geprüft ist.
 
@@ -86,6 +86,71 @@ weiterhin nur für diesen Ausschnitt und ersetzt keine Abnahme auf beiden Backen
 Referenz, Standardbuild und kombinierter Versuch bestanden jeweils alle vier
 CTest-Suiten. Die 13 Python-Tests des Webexports bestanden ebenfalls.
 
+## Zweite Messreihe mit getrennter Spiegelhistorie
+
+Bei der Vorbereitung der Strahlenliste wird jetzt nur noch die Instanzkennung
+pro Pixel gelöscht. Diese Kennungen liegen zusammenhängend im Speicher.
+So werden vier statt 16 Byte pro Pixel geschrieben. Ein ungültiger Eintrag
+verhindert das Lesen alter Treffer. Die Präzision und der Speicherbedarf bleiben gleich.
+
+Vulkan, Room 2, gleiche Einstellungen wie oben. Für die isolierten Varianten
+wurden die betroffenen Übersetzungseinheiten im Release-Testbuild einzeln ersetzt.
+GPU-Mediane in µs aus je 477 Zeitstempelsätzen nach dem Aufwärmen.
+Die Liste ist Teil der Strahlverfolgung. Die letzte Spalte ist der Median der
+pro Bild addierten Zeiten für Trace, Filter und Composite.
+
+| Variante | Liste | Trace gesamt | Filter | Composite | Summe je Bild |
+|---|---:|---:|---:|---:|---:|
+| Referenz | 52,8 | 245,9 | 112,6 | 121,9 | 481,7 |
+| Nur gepackter Filter | 52,8 | 218,5 | 124,1 | 122,9 | 467,0 |
+| Nur Spiegelhistorie, bisher | 176,9 | 380,1 | 112,6 | 122,1 | 615,7 |
+| Nur Spiegelhistorie, neu | 59,8 | 263,3 | 112,6 | 122,2 | 498,2 |
+| Nur Reflexionsschatten | 52,8 | 256,0 | 112,6 | 122,0 | 491,6 |
+| Nur Strahlursprung | 52,8 | 245,6 | 112,5 | 122,0 | 480,8 |
+| Nur Pose | 52,8 | 245,8 | 112,6 | 122,4 | 481,4 |
+| Alle fünf mit neuer Spiegelhistorie | 59,9 | 244,2 | 124,3 | 122,6 | 493,2 |
+
+Die Spiegelhistorie spart gegenüber der ersten Implementierung rund 19 % der
+gesamten Reflexionszeit. Gegenüber der Referenz bleibt ein Mehraufwand.
+Der gepackte Filter allein erreichte in getrennten Messungen ohne GPU-Profilierung
+194,89 / 197,19 / 197,32 FPS, die Referenz 185,27 / 199,47 / 190,33 FPS.
+Die Streuung erlaubt keine Zusage höherer FPS.
+
+### Bildfolgen und Stabilität
+
+Je 480 Vulkan-Bilder ab Simulationsbild 379, mit Ruhe, Kamerafahrt, Stopp
+und bewegtem Würfel. Bei EV 0,5 betrug der mittlere absolute RGB-Abstand
+der Kombination zur Referenz je Phase 0,096 / 0,094 / 0,094 / 0,112 von 255.
+Die beiden Versionen der Spiegelhistorie allein lagen 0,078 bis 0,087 auseinander.
+In der Bewegungsphase stieg der maximale Helligkeitsschritt eines 16×16-Felds
+an der Wand von 0,302 auf 0,349 und am Boden von 0,100 auf 0,105.
+Der Ausschlag an der Wand bei Bild 393 war am gleichen Ort auch in der Referenz
+vorhanden (0,242). Die Ursache der unterschiedlichen Höhe ist ungeklärt.
+
+Zur Kontrolle der dunklen Bereiche wurde nur die feste Belichtung auf EV 3,5
+geändert. Bei zwei Referenzen lag das Maximum an der Wand bei 0,626 / 0,689
+und am Boden bei 1,788 / 1,831. Die Kombination erreichte 0,647 und 1,770.
+Bei dieser Belichtung weichen einzelne Farbkanäle um bis zu 42 Stufen ab,
+zwischen zwei Referenzen um bis zu 46. DX11, eine gezielte Spiegelszene,
+große einfarbige Bodenflächen und höhere Auflösungen bleiben offen.
+
+### Animierte Figuren
+
+Nach den Bildaufnahmen wurde die CPU-Auswahl für das optionale Pose-Refit
+auf wiederverwendete Speicherbereiche umgestellt. Die Instanzliste wird nur
+bei Änderungen neu aufgebaut. Der Engine-Test prüft 1, 8, 8, 32 und wieder 1
+bewegte Figur von 32 und die jeweilige Zahl der Skinning-Gruppen.
+Room 2 hat dafür zu wenig animierte Geometrie. Ein GPU-Leistungstest mit
+32 Figuren und die Prüfung außerhalb des Sichtfelds stehen aus.
+
+### Abschließender FPS-Vergleich
+
+Mit der letzten CPU-Änderung und allen fünf Experimenten wurden in der Reihenfolge
+Versuch, Referenz, Referenz, Versuch 187,13 / 196,72 / 197,79 / 196,56 FPS gemessen.
+Im Mittel lagen die Versuche mit 191,85 FPS rund 2,7 % unter den 197,26 FPS
+der Referenz. Die Anforderung an die Bildrate ist damit nicht belegt.
+Alle Schalter bleiben aus.
+
 ## Wiederholen
 
 1. `krom_editor_loading_tests` für Vulkan und auf Windows zusätzlich
@@ -104,6 +169,13 @@ CTest-Suiten. Die 13 Python-Tests des Webexports bestanden ebenfalls.
    abgleichen. `tests/gallery_stability.py` und `tests/gallery_room_tiles.py` messen
    lokale Schwankungen. `tests/gallery_review.py` erzeugt einen visuellen Vergleich.
    Bei wechselnder Aufwärmdauer die Reihen erneut aufnehmen.
+
+Für GPU-Messungen die Umgebungsvariable `KROM_PERF_GPU_PASSES=1` beim
+Aufruf mit `--timing-only` setzen. Dann `python tests/gallery_gpu_passes.py
+A/room-vulkan B/room-vulkan` ausführen. Die GPU liefert Zeitstempel verzögert.
+Das Skript verwendet nur vorliegende Messwerte und gibt je Pass die Anzahl,
+den Median und das 95. Perzentil in Millisekunden aus. Für den FPS-Vergleich
+die Umgebungsvariable entfernen und getrennt messen.
 
 ## WebGPU
 

@@ -141,27 +141,47 @@ float3 ReflectionIrradiance(float3 p, float3 n)
 // The compute ray list invalidates every pixel, including misses and
 // omitted rays. The trace dispatch then repopulates eligible pixels only.
 // scGatherFrame holds the reflection instance count in these two kernels.
-RWStructuredBuffer<uint4> gMirrorNext : register(u3);
-uint MirrorAddress(uint2 pixel)
+// Keep the instance tags contiguous. Clearing only these words costs
+// four bytes per pixel, even when most of the view is matte. Layout in
+// uints: 16 per instance, one tag per pixel, seven payload words per pixel.
+RWStructuredBuffer<uint> gMirrorNext : register(u3);
+uint MirrorIndex(uint2 pixel)
 {
-    return 4u * scGatherFrame + 2u * (pixel.y * uint(screenSize.x) + pixel.x);
+    return pixel.y * uint(screenSize.x) + pixel.x;
+}
+uint MirrorTag(uint index)
+{
+    return 16u * scGatherFrame + index;
+}
+uint MirrorPayload(uint index)
+{
+    return MirrorTag(uint(screenSize.x) * uint(screenSize.y)) + 7u * index;
+}
+void MirrorWrite4(uint at, uint4 data)
+{
+    [unroll] for (uint k = 0u; k < 4u; ++k)
+        gMirrorNext[at + k] = data[k];
 }
 #ifdef KROM_SSR_RAY_LIST
 void MirrorPrepare(uint2 pixel)
 {
-    gMirrorNext[MirrorAddress(pixel)] = uint4(0u, 0u, 0u, 0u);
-    const uint width = uint(screenSize.x);
-    const uint pixels = width * uint(screenSize.y);
-    for (uint id = pixel.y * width + pixel.x; id < scGatherFrame; id += pixels)
+    const uint index = MirrorIndex(pixel);
+    gMirrorNext[MirrorTag(index)] = 0u;
+    const uint pixels = uint(screenSize.x) * uint(screenSize.y);
+    for (uint id = index; id < scGatherFrame; id += pixels)
     {
         const BvhInstance inst = gInstances[id];
-        gMirrorNext[4u * id] = uint4(inst.entity, inst.submesh, inst.blasTriangleOffset, inst.materialId);
+        MirrorWrite4(16u * id, uint4(inst.entity, inst.submesh, inst.blasTriangleOffset, inst.materialId));
         [unroll] for (uint i = 0u; i < 3u; ++i)
-            gMirrorNext[4u * id + 1u + i] = asuint(inst.objectToWorld[i]);
+            MirrorWrite4(16u * id + 4u * (i + 1u), asuint(inst.objectToWorld[i]));
     }
 }
 #elif defined(KROM_SSR_RAY_COMPUTE)
-KROM_BUFFER_SRV(StructuredBuffer<uint4>, gMirrorLast, 4);
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gMirrorLast, 4);
+uint4 MirrorRead4(uint at)
+{
+    return uint4(gMirrorLast[at], gMirrorLast[at + 1u], gMirrorLast[at + 2u], gMirrorLast[at + 3u]);
+}
 
 float4 MirrorResolve(int2 pixel, float3 planePoint, float3 planeN, float3 hitPoint, TraceHit hit, float4 value)
 {
@@ -170,25 +190,29 @@ float4 MirrorResolve(int2 pixel, float3 planePoint, float3 planeN, float3 hitPoi
     // cannot reconstruct deformed vertices. Alpha-tested holes also move.
     if ((inst.flags & (64u | 8u)) != 0u || value.a < 0.95f)
         return value;
-    const uint id = MirrorAddress(uint2(pixel));
+    const uint index = MirrorIndex(uint2(pixel));
+    const uint id = MirrorPayload(index);
     const uint2 packed = f32tof16(value.xz) | (f32tof16(value.yw) << 16u);
     const float planeD = dot(planeN, planePoint);
     // Keep only one raw frame. Accumulating the filtered value would
     // compound the final TAA's history and lengthen trails after stopping.
-    gMirrorNext[id] = uint4(hit.instance + 1u, hit.triangleIndex, packed);
-    gMirrorNext[id+1u] = asuint(float4(planeN, planeD));
+    gMirrorNext[MirrorTag(index)] = hit.instance + 1u;
+    gMirrorNext[id] = hit.triangleIndex;
+    gMirrorNext[id + 1u] = packed.x;
+    gMirrorNext[id + 2u] = packed.y;
+    MirrorWrite4(id + 3u, asuint(float4(planeN, planeD)));
     if (scPrevCamera.w < 0.5f)
         return value;
 
-    const uint row = 4u * hit.instance;
-    if (any(gMirrorLast[row] != uint4(inst.entity, inst.submesh, inst.blasTriangleOffset, inst.materialId)))
+    const uint row = 16u * hit.instance;
+    if (any(MirrorRead4(row) != uint4(inst.entity, inst.submesh, inst.blasTriangleOffset, inst.materialId)))
         return value;
     float4 local = float4(0, 0, 0, 1);
     float3 lastHit;
     [unroll] for (uint i = 0u; i < 3u; ++i)
         local[i] = dot(inst.worldToObject[i], float4(hitPoint, 1.0f));
     [unroll] for (uint j = 0u; j < 3u; ++j)
-        lastHit[j] = dot(asfloat(gMirrorLast[row + 1u + j]), local);
+        lastHit[j] = dot(asfloat(MirrorRead4(row + 4u * (j + 1u))), local);
 
     // Reproject the virtual image behind a fixed planar mirror. This is
     // equivalent to subtracting current-minus-previous UV from current UV.
@@ -203,14 +227,17 @@ float4 MirrorResolve(int2 pixel, float3 planePoint, float3 planeN, float3 hitPoi
     const float2 uv = float2(0.5f, -0.5f) * clip.xy / clip.w + 0.5f;
     if (!(all(uv >= 0.0f) && all(uv < 1.0f)))
         return value;
-    const uint old = MirrorAddress(min(uint2(uv * screenSize.xy), uint2(screenSize.xy) - 1u));
-    const uint4 sampleData = gMirrorLast[old];
-    if (any(sampleData.xy != uint2(hit.instance + 1u, hit.triangleIndex)))
+    const uint oldIndex = MirrorIndex(min(uint2(uv * screenSize.xy), uint2(screenSize.xy) - 1u));
+    if (gMirrorLast[MirrorTag(oldIndex)] != hit.instance + 1u)
         return value;
-    const float4 plane = asfloat(gMirrorLast[old+1u]);
+    const uint old = MirrorPayload(oldIndex);
+    if (gMirrorLast[old] != hit.triangleIndex)
+        return value;
+    const float4 plane = asfloat(MirrorRead4(old + 3u));
     if (dot(plane.xyz, planeN) < 0.99995f || abs(dot(plane.xyz, planePoint) - plane.w) > 0.002f)
         return value;
-    const float4 previous = float4(f16tof32(sampleData.zw & 65535u), f16tof32(sampleData.zw >> 16u)).xzyw;
+    const uint2 prior = uint2(gMirrorLast[old + 1u], gMirrorLast[old + 2u]);
+    const float4 previous = float4(f16tof32(prior & 65535u), f16tof32(prior >> 16u)).xzyw;
     // Do not drag a changing highlight or cached illumination onto the
     // newly visible surface. Confidence remains that of the current ray.
     if (any(abs(previous - value) > 0.025f))

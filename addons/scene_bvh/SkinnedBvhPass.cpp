@@ -129,22 +129,32 @@ void SelectChangedJobs(IDevice& device, SkinnedBvhGpu& gpu, const std::vector<co
     if (gpu.pending || gpu.uploadedBones.size() != bones.size() || gpu.entries.size() < 2u)
         return;
 
-    std::vector<uint8_t> changed;
-    changed.reserve(gpu.entries.size());
-    for (const auto& entry : gpu.entries)
+    auto& changed = gpu.selected;
+    bool rebuild = changed.size() != gpu.entries.size();
+    changed.resize(gpu.entries.size());
+    size_t dirtyCount = 0;
+    for (size_t i = 0; i < gpu.entries.size(); ++i)
     {
+        const auto& entry = gpu.entries[i];
         if (entry.firstBone > bones.size() || entry.boneCount > bones.size() - entry.firstBone)
+        {
+            changed.clear();
             return;
-        changed.push_back(std::memcmp(bones.data() + entry.firstBone, gpu.uploadedBones.data() + entry.firstBone,
-                                      entry.boneCount * sizeof(collision::GpuBoneMatrix)) != 0);
+        }
+        const bool dirty = std::memcmp(bones.data() + entry.firstBone, gpu.uploadedBones.data() + entry.firstBone,
+                                       entry.boneCount * sizeof(collision::GpuBoneMatrix)) != 0;
+        rebuild |= changed[i] != dirty;
+        changed[i] = dirty;
+        dirtyCount += dirty;
     }
-    if (std::find(changed.begin(), changed.end(), 0u) == changed.end())
+    if (dirtyCount == changed.size())
+    {
+        changed.clear();
         return;
-
-    if (changed != gpu.selected)
+    }
+    if (rebuild)
     {
         ReleaseDispatches(device, gpu.partial);
-        gpu.selected.clear();
         for (size_t level = 0; level < gpu.batches.size(); ++level)
         {
             const auto& batch = gpu.batches[level];
@@ -157,6 +167,7 @@ void SelectChangedJobs(IDevice& device, SkinnedBvhGpu& gpu, const std::vector<co
                                        level == 0 ? 1u : kRefitGroup, level != 0))
                     {
                         ReleaseDispatches(device, gpu.partial);
+                        changed.clear();
                         return;
                     }
                 }
@@ -164,7 +175,6 @@ void SelectChangedJobs(IDevice& device, SkinnedBvhGpu& gpu, const std::vector<co
                     first = batch.ends[i];
             }
         }
-        gpu.selected = std::move(changed);
     }
     gpu.usePartial = !gpu.partial.empty();
 }
@@ -306,18 +316,33 @@ bool PrepareSkinnedBvh(IDevice& device, SkinnedBvhGpu& gpu, const mesh_renderer:
         return true;
     }
 
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    const auto entryFor = [](const auto& i) {
+        return SkinnedBvhGpu::Entry{ i.key, i.blas.get(), i.source.get(), i.firstBone, i.boneCount };
+    };
+    if (gpu.blasUploads != blasUploads ||
+        !std::equal(instances.begin(), instances.end(), gpu.entries.begin(), gpu.entries.end(),
+                    [&](const auto& i, const auto& entry) { return entryFor(i) == entry; }))
+#else
     std::vector<SkinnedBvhGpu::Entry> entries;
     entries.reserve(instances.size());
     for (const auto& i : instances)
         entries.push_back({ i.key, i.blas.get(), i.source.get(), i.firstBone, i.boneCount });
     if (gpu.blasUploads != blasUploads || entries != gpu.entries)
+#endif
     {
         gpu.entries.clear();   // tried again next time when it fails
         gpu.keepAlive.clear();
         gpu.pending = false;
         if (!RebuildJobs(device, gpu, bvh))
             return false;
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+        gpu.entries.reserve(instances.size());
+        for (const auto& i : instances)
+            gpu.entries.push_back(entryFor(i));
+#else
         gpu.entries = std::move(entries);
+#endif
         for (const auto& i : instances)
         {
             gpu.keepAlive.push_back(i.blas);
