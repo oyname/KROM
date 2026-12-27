@@ -39,6 +39,7 @@
 #include "assets/AssetPipeline.hpp"
 #include "assets/VertexLayoutBridge.hpp"
 #include "collision/SceneQueries.hpp"
+#include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
 #include "ecs/Components.hpp"
 #include "core/Logger.hpp"
@@ -79,10 +80,118 @@ namespace detail {
 // EditorUIProject.cpp (declared with a default argument in EditorUIInternal.hpp).
 bool SaveEntityAsPrefab(EditorFrameContext& ctx, EntityID entity, const std::filesystem::path& targetDir);
 // EditorUI.cpp (see EditorUIInternal.hpp).
+bool IsScenePickEntity(const ecs::World& world, EntityID entity);
 void KeepNextWindowInMainViewport(const char* windowName);
 } // namespace detail
 
 namespace {
+
+void ShowReferences(EditorFrameContext& ctx, AssetBrowserState& browser,
+                    const std::filesystem::path& path, bool removal = false)
+{
+    browser.references = std::make_shared<ReferenceReport>(InspectReferences(ctx, path));
+    browser.confirmRemoval = removal;
+    browser.referenceConflict = false;
+}
+
+void ReferenceMenu(EditorFrameContext& ctx, AssetBrowserState& browser, const std::filesystem::path& path)
+{
+    if (ImGui::MenuItem(Translate("refs.title"))) ShowReferences(ctx, browser, path);
+}
+
+void DrawReferences(EditorFrameContext& ctx, AssetBrowserState& browser)
+{
+    if (!browser.references) return;
+    auto report = browser.references;
+    const auto path = report->root / PathFromUtf8(report->source);
+    if (!ctx.assetPipeline || report->root != std::filesystem::absolute(ctx.assetPipeline->GetAssetRoot()).lexically_normal())
+    {
+        browser.references.reset();
+        return;
+    }
+    const auto title = TranslateLabel("refs.title", "##References");
+    ImGui::OpenPopup(title.c_str());
+    ImGui::SetNextWindowSize({620, 510}, ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal(title.c_str())) return;
+    ImGui::TextUnformatted(report->source.c_str());
+    if (browser.confirmRemoval) ImGui::TextColored(theme::kWarning, "%s", Translate("refs.warning"));
+    if (!report->scripts.empty()) ImGui::TextWrapped("%s", Translate("refs.uncertain"));
+    if (!browser.confirmRemoval && !report->directory && !report->source.empty())
+    {
+        if (ImGui::BeginCombo(Translate("refs.replace"), report->replacement.c_str()))
+        {
+            for (const auto& file : report->files)
+                if (file != report->source && PathFromUtf8(file).extension() == path.extension() &&
+                    ImGui::Selectable(file.c_str()))
+                {
+                    browser.references = std::make_shared<ReferenceReport>(InspectReferences(ctx, path, file));
+                    browser.referenceConflict = false;
+                }
+            ImGui::EndCombo();
+        }
+    }
+    if (browser.referenceConflict || report->blocked || !report->unreadable.empty())
+        ImGui::TextWrapped("%s", Translate("refs.locked"));
+    ImGui::BeginChild("##links", {0, -ImGui::GetFrameHeightWithSpacing() * 1.5f});
+    if (!report->replacement.empty())
+    {
+        ImGui::Text(Translate("refs.preview"), int(report->changes.size()), int(report->live.size()));
+        if (report->before) ImGui::BulletText("* %s", report->openMaterial.c_str());
+        if (report->environment) ImGui::BulletText("%s", Translate("refs.environment"));
+        for (const auto& [owner, change] : report->changes) ImGui::BulletText("%s", owner.c_str());
+    }
+    auto list = [&](const char* key, const auto& items, bool open = false) {
+        const auto label = std::string(Translate(key)) + " (" + std::to_string(items.size()) + ")";
+        if (ImGui::CollapsingHeader(label.c_str(), open ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+            for (const auto& name : items)
+            {
+                if (browser.confirmRemoval || std::string_view(key) == "refs.failed" || name == "<live>")
+                    ImGui::BulletText("%s", name == "<live>" ? Translate("refs.live") : name.c_str());
+                else if (ImGui::Selectable(name.c_str()))
+                {
+                    const auto split = name.find(" -> ");
+                    const auto asset = split == std::string::npos ? name : name.substr(split + 4);
+                    const auto target = PathFromUtf8(asset);
+                    if (target.is_relative() && !target.empty() && *target.lexically_normal().begin() != "..")
+                        ShowReferences(ctx, browser, report->root / target);
+                }
+            }
+    };
+    list("refs.users", report->references, true);
+    list("refs.deps", report->dependencies, true);
+    list("refs.missing", report->missing);
+    list("refs.unused", report->unused);
+    list("refs.scripts", report->scripts);
+    list("refs.failed", report->unreadable);
+    ImGui::EndChild();
+    bool close = ImGui::Button(Translate("common.cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+    ImGui::SameLine();
+    if (ImGui::Button(Translate("refs.refresh"))) ShowReferences(ctx, browser, path, browser.confirmRemoval);
+    ImGui::SameLine();
+    if (browser.confirmRemoval && ImGui::Button(Translate("common.delete")))
+    {
+        if (path.extension() == ".json" && !report->directory && ctx.deleteEditorSceneByPath)
+            close = ctx.deleteEditorSceneByPath(PathToUtf8(path));
+        else if (path.extension() == ".json" && !report->directory && ctx.deleteEditorScene)
+            close = ctx.deleteEditorScene(PathToUtf8(path.stem()));
+        else
+            close = DeleteEditorAssetPath(ctx, path);
+        if (close && report->directory)
+        {
+            browser.currentDir = path.parent_path();
+            browser.expandedDirs.erase(PathToUtf8(path));
+        }
+        browser.referenceConflict = !close;
+    }
+    else if (!browser.confirmRemoval && !report->replacement.empty() && !report->blocked &&
+             report->unreadable.empty() && ImGui::Button(Translate("refs.apply")))
+    {
+        close = ReplaceReferences(ctx, *report);
+        browser.referenceConflict = !close;
+    }
+    if (close) { browser.references.reset(); ImGui::CloseCurrentPopup(); }
+    ImGui::EndPopup();
+}
 
 bool IsScriptMultiSelected(const AssetBrowserState& browser, const std::filesystem::path& path)
 {
@@ -1411,6 +1520,13 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
         return;
 
     const std::string_view type(activePayload->DataType);
+    const bool material = type == "KROM_ASSET_MATERIAL" && !ctx.playActive;
+    if (material && ImGui::IsKeyPressed(ImGuiKey_Escape))
+    {
+        ImGui::ClearDragDrop();
+        ImGui::ClearActiveID();
+        return;
+    }
     const bool acceptsPrefab = type == "KROM_ASSET_PREFAB";
     const bool acceptsModel = type == "KROM_MOVE_FILE";
     std::vector<std::string> extensionPayloads;
@@ -1418,7 +1534,7 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
         extension->AppendViewportDropPayloads(extensionPayloads);
     const bool acceptsExtension =
         std::find(extensionPayloads.begin(), extensionPayloads.end(), type) != extensionPayloads.end();
-    if (!acceptsPrefab && !acceptsModel && !acceptsExtension)
+    if (!material && !acceptsPrefab && !acceptsModel && !acceptsExtension)
         return;
 
     ImGuiIO& io = ImGui::GetIO();
@@ -1441,6 +1557,45 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
     detail::KeepNextWindowInMainViewport("##ViewportAssetDropTarget");
     ImGui::Begin("##ViewportAssetDropTarget", nullptr, flags);
     ImGui::InvisibleButton("##ViewportAssetDropArea", renderSize);
+
+    if (material && ImGui::BeginDragDropTarget())
+    {
+        const auto* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_MATERIAL",
+            ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
+        collision::Ray ray{};
+        if (payload && EditorScreenRay(ctx, {io.MousePos.x, io.MousePos.y}, ray.origin, ray.direction))
+        {
+            mesh_renderer::MeshCollisionPipeline picker;
+            picker.Build(ctx.world);
+            mesh_renderer::MeshCollisionRaycastOptions options{};
+            options.boundsFallbackForMissingMesh = false;
+            options.includeEntity = [&](EntityID e) {
+                return detail::IsScenePickEntity(ctx.world, e) && !IsEditorRuntimeEntity(ctx, e) &&
+                    AllHierarchyAncestors(ctx.world, e, [&](EntityID id) {
+                        const auto& world = std::as_const(ctx.world);
+                        const auto* active = world.Get<ActiveComponent>(id);
+                        const auto* visible = world.Get<VisibilityComponent>(id);
+                        const auto* mesh = world.Get<MeshComponent>(id);
+                        return (!active || active->active) && (!visible || visible->visible) && (!mesh || mesh->visible);
+                    });
+            };
+            collision::RaycastHit hit{};
+            if (picker.Raycast(ctx.world, ctx.registry, ray, EditorPickMaxDistance(ctx.state.editorCamera), hit, options)
+                && hit.submeshIndex != UINT32_MAX)
+            {
+                const auto path = ResolveAssetPayloadPath(ctx, static_cast<const char*>(payload->Data));
+                const auto slot = io.KeyShift ? std::nullopt : std::optional<uint32_t>(hit.submeshIndex);
+                if (payload->IsDelivery())
+                    EditorActions(ctx).Material({&hit.entity, 1}, path, slot);
+                else
+                {
+                    ctx.state.hoverMaterial = {hit.entity, slot.value_or(UINT32_MAX), PreviewMaterial(ctx, hit.entity, path)};
+                    ImGui::SetTooltip(Translate(slot ? "drop.slot" : "drop.whole"), hit.submeshIndex);
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
 
     if (acceptsPrefab && ImGui::BeginDragDropTarget())
     {
@@ -1949,6 +2104,7 @@ void DrawTextureAssetTile(EditorFrameContext& ctx,
 
     if (ImGui::BeginPopupContextItem())
     {
+        ReferenceMenu(ctx, browser, path);
         // What can be done with this picture first (addons: sprite sheet, sprite),
         // then "Create" for the folder.
         if (ImGui::MenuItem(TranslateLabel("assets.assign_texture", "Textur zuweisen").c_str()))
@@ -1964,7 +2120,7 @@ void DrawTextureAssetTile(EditorFrameContext& ctx,
         ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
         if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
         {
-            DeleteEditorAssetPath(ctx, path);
+            ShowReferences(ctx, browser, path, true);
         }
         ImGui::PopStyleColor();
         ImGui::EndPopup();
@@ -2411,7 +2567,7 @@ static void DrawFolderTreeNode(EditorFrameContext& ctx,
             else
             {
                 // Bestätigungs-Dialog öffnen
-                browser.deleteDirPending = dir;
+                ShowReferences(ctx, browser, dir, true);
             }
         }
         if (ImGui::IsItemHovered() && !isEmpty)
@@ -2675,6 +2831,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
         ImGui::End();
         return;
     }
+    DrawReferences(ctx, browser);
     consumeHighlight.consumed = browser.highlightPath;
 
     // ── Breadcrumb-Navigation oben ────────────────────────────────────────────
@@ -2822,43 +2979,6 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
         ImGui::EndPopup();
     }
 
-    if (!browser.deleteDirPending.empty())
-    {
-        ImGui::OpenPopup(TranslateLabel("assets.delete_folder_title", "OrdnerLoeschenBestaetigung##delbrowser").c_str());
-    }
-    if (ImGui::BeginPopupModal(TranslateLabel("assets.delete_folder_title", "OrdnerLoeschenBestaetigung##delbrowser").c_str(),
-                               nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-    {
-        ImGui::TextUnformatted(Translate("assets.delete_folder_prompt"));
-        ImGui::TextColored(theme::kWarning, "%s",
-                           PathToUtf8(browser.deleteDirPending.filename()).c_str());
-        ImGui::TextDisabled(Translate("assets.delete_permanent"));
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Button,        theme::kDanger);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::Hex(0xE2707A));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  theme::Hex(0xB8424D));
-        if (ImGui::Button(TranslateLabel("common.delete", "Loeschen").c_str(), ImVec2(120.f, 0.f)))
-        {
-            const std::filesystem::path dir = browser.deleteDirPending;
-            browser.deleteDirPending.clear();
-            if (DeleteEditorAssetPath(ctx, dir))
-            {
-                browser.currentDir = dir.parent_path();
-                browser.expandedDirs.erase(PathToUtf8(dir));
-            }
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::PopStyleColor(3);
-        ImGui::SameLine();
-        if (ImGui::Button(TranslateLabel("common.cancel", "Abbrechen").c_str(), ImVec2(120.f, 0.f)) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-        {
-            browser.deleteDirPending.clear();
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-
     // ── Alle Dateien im aktuellen Ordner ──────────────────────────────────────
     std::error_code ec;
 
@@ -2911,6 +3031,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
             if (ImGui::BeginPopupContextItem())
             {
+                ReferenceMenu(ctx, browser, p);
                 DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("common.open", "Oeffnen").c_str()))
@@ -2933,7 +3054,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     }
                     else
                     {
-                        browser.deleteDirPending = p;
+                        ShowReferences(ctx, browser, p, true);
                     }
                 }
                 ImGui::PopStyleColor();
@@ -2986,6 +3107,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
             if (ImGui::BeginPopupContextItem())
             {
+                ReferenceMenu(ctx, browser, p);
                 DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("common.load", "Laden").c_str(), nullptr, false, !isCurrent) && ctx.switchEditorScene)
@@ -2998,10 +3120,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                 if (ImGui::MenuItem(TranslateLabel("common.delete", "Loschen").c_str()))
                 {
-                    if (ctx.deleteEditorSceneByPath)
-                        ctx.deleteEditorSceneByPath(PathToUtf8(p));
-                    else if (ctx.deleteEditorScene)
-                        ctx.deleteEditorScene(sceneName);
+                    ShowReferences(ctx, browser, p, true);
                 }
                 ImGui::PopStyleColor();
                 ImGui::EndPopup();
@@ -3044,6 +3163,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
                 if (ImGui::BeginPopupContextItem("##material_asset_popup"))
                 {
+                    ReferenceMenu(ctx, browser, p);
                     DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                     ImGui::Separator();
                     if (ImGui::MenuItem(TranslateLabel("assets.open_material", "Im Materialeditor oeffnen").c_str()))
@@ -3058,7 +3178,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                     if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                     {
-                        DeleteEditorAssetPath(ctx, p);
+                        ShowReferences(ctx, browser, p, true);
                     }
                     ImGui::PopStyleColor();
                     ImGui::EndPopup();
@@ -3097,6 +3217,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 OpenAnimationFile(ctx, animationPath);
             if (ImGui::BeginPopupContextItem("##animation_asset_popup"))
             {
+                ReferenceMenu(ctx, browser, p);
                 DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("common.open", "Open").c_str()))
@@ -3107,7 +3228,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                 if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                 {
-                    DeleteEditorAssetPath(ctx, p);
+                    ShowReferences(ctx, browser, p, true);
                 }
                 ImGui::PopStyleColor();
                 ImGui::EndPopup();
@@ -3150,6 +3271,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
             }
             if (ImGui::BeginPopupContextItem("##controller_asset_popup"))
             {
+                ReferenceMenu(ctx, browser, p);
                 DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("common.open", "Open").c_str()))
@@ -3160,7 +3282,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                 if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                 {
-                    DeleteEditorAssetPath(ctx, p);
+                    ShowReferences(ctx, browser, p, true);
                 }
                 ImGui::PopStyleColor();
                 ImGui::EndPopup();
@@ -3200,6 +3322,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
             }
             if (ImGui::BeginPopupContextItem("##retarget_asset_popup"))
             {
+                ReferenceMenu(ctx, browser, p);
                 DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("common.rename", "Umbenennen").c_str()))
@@ -3208,7 +3331,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                 if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                 {
-                    DeleteEditorAssetPath(ctx, p);
+                    ShowReferences(ctx, browser, p, true);
                 }
                 ImGui::PopStyleColor();
                 ImGui::EndPopup();
@@ -3259,6 +3382,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
                 if (ImGui::BeginPopupContextItem("##shader_asset_popup"))
                 {
+                    ReferenceMenu(ctx, browser, p);
                     DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                     ImGui::Separator();
                     if (ImGui::MenuItem(TranslateLabel("assets.open_external", "Extern oeffnen").c_str()))
@@ -3270,7 +3394,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                     if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                     {
-                        DeleteEditorAssetPath(ctx, p);
+                        ShowReferences(ctx, browser, p, true);
                     }
                     ImGui::PopStyleColor();
                     ImGui::EndPopup();
@@ -3308,6 +3432,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
             if (ImGui::BeginPopupContextItem("##audio_asset_popup"))
             {
+                ReferenceMenu(ctx, browser, p);
                 DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("common.rename", "Umbenennen").c_str()))
@@ -3377,6 +3502,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 }
                 if (ImGui::BeginPopupContextItem("##addon_asset_popup"))
                 {
+                    ReferenceMenu(ctx, browser, p);
                     DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                     ImGui::Separator();
                     if (type->open && ImGui::MenuItem(TranslateLabel("common.open", "Open").c_str()))
@@ -3389,7 +3515,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     ImGui::Separator();
                     ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                     if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
-                        DeleteEditorAssetPath(ctx, p);
+                        ShowReferences(ctx, browser, p, true);
                     ImGui::PopStyleColor();
                     ImGui::EndPopup();
                 }
@@ -3422,6 +3548,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 ImGui::SetTooltip("%s\n%s", relative.c_str(), Translate(layout ? "assets.ui_layout_tip" : "assets.font_tip"));
             if (ImGui::BeginPopupContextItem("##ui_asset_popup"))
             {
+                ReferenceMenu(ctx, browser, p);
                 DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                 ImGui::Separator();
                 if (layout && ImGui::MenuItem(TranslateLabel("common.open", "Open").c_str()))
@@ -3431,7 +3558,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                 if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
-                    DeleteEditorAssetPath(ctx, p);
+                    ShowReferences(ctx, browser, p, true);
                 ImGui::PopStyleColor();
                 ImGui::EndPopup();
             }
@@ -3494,12 +3621,13 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
         if (ImGui::BeginPopupContextItem("##probe_asset_popup"))
         {
+            ReferenceMenu(ctx, browser, p);
             DrawAssetCreateMenu(ctx, browser, browser.currentDir);
             ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
             if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
             {
-                DeleteEditorAssetPath(ctx, p);
+                ShowReferences(ctx, browser, p, true);
             }
             ImGui::PopStyleColor();
             ImGui::EndPopup();
@@ -3552,6 +3680,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
                 if (ImGui::BeginPopupContextItem("##cpp_script_asset_popup"))
                 {
+                    ReferenceMenu(ctx, browser, p);
                     DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                     ImGui::Separator();
                     if (ImGui::MenuItem(TranslateLabel("assets.open_external", "Extern oeffnen").c_str()))
@@ -3569,7 +3698,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                     if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                     {
-                        DeleteEditorAssetPath(ctx, p); // refreshes the script project
+                        ShowReferences(ctx, browser, p, true); // refreshes the script project
                     }
                     ImGui::PopStyleColor();
                     ImGui::EndPopup();
@@ -3659,6 +3788,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
                 if (ImGui::BeginPopupContextItem("##model_asset_popup"))
                 {
+                    ReferenceMenu(ctx, browser, p);
                     DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                     ImGui::Separator();
                     if (ImGui::MenuItem(TranslateLabel("assets.load_into_scene", "In Szene laden").c_str()))
@@ -3679,7 +3809,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                     if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                     {
-                        DeleteEditorAssetPath(ctx, p);
+                        ShowReferences(ctx, browser, p, true);
                     }
                     ImGui::PopStyleColor();
                     ImGui::EndPopup();
@@ -3783,6 +3913,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
 
                 if (ImGui::BeginPopupContextItem("##prefab_asset_popup"))
                 {
+                    ReferenceMenu(ctx, browser, p);
                     DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                     ImGui::Separator();
                     if (IsParticleEffectFile(p) &&
@@ -3799,7 +3930,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
                     if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
                     {
-                        DeleteEditorAssetPath(ctx, p);
+                        ShowReferences(ctx, browser, p, true);
                     }
                     ImGui::PopStyleColor();
                     ImGui::EndPopup();

@@ -474,6 +474,185 @@ void ApplyChanges(ecs::World& world, EntityID entity, const JsonValue& before,
 }
 } // namespace
 
+namespace {
+
+// The path tokens are those of CollectOverrides, including occurrence-qualified
+// identities in script, field and material slot arrays.
+const JsonValue& AtPath(const JsonValue& value, std::string_view path, std::string key = {})
+{
+    if (path.empty()) return value;
+    path.remove_prefix(1);
+    const auto split = path.find('/');
+    const std::string name(path.substr(0, split));
+    const auto& child = name.starts_with("@") ? FindItem(value, key, name.substr(1)) : Field(value, name);
+    return split == path.npos ? child : AtPath(child, path.substr(split), name);
+}
+
+bool CopyProperty(JsonValue& target, const JsonValue& from, std::string_view path, std::string key = {})
+{
+    path.remove_prefix(1);
+    const auto split = path.find('/');
+    const std::string name(path.substr(0, split));
+    const bool item = name.starts_with("@");
+    const auto& child = item ? FindItem(from, key, name.substr(1)) : Field(from, name);
+    auto& object = target.objectVal;
+    auto& array = target.arrayVal;
+    auto field = std::find_if(object.begin(), object.end(), [&](const auto& pair) { return pair.first == name; });
+    auto element = array.end();
+    if (item)
+    {
+        const auto& found = FindItem(target, key, name.substr(1));
+        element = std::find_if(array.begin(), array.end(), [&](auto& entry) { return &entry == &found; });
+    }
+    JsonValue* dest = item ? (element == array.end() ? nullptr : &*element)
+                           : (field == object.end() ? nullptr : &field->second);
+    if (split != path.npos)
+    {
+        if (!dest && child.IsArray() && target.IsObject())
+        {
+            object.emplace_back(name, JsonValue{});
+            dest = &object.back().second;
+            dest->type = JsonType::Array;
+        }
+        return dest && CopyProperty(*dest, child, path.substr(split), name);
+    }
+    if (!child.IsNull())
+    {
+        if (dest) *dest = child;
+        else if (item && target.IsArray()) array.push_back(child);
+        else if (!item && target.IsObject()) object.emplace_back(name, child);
+        else return false;
+    }
+    else if (dest)
+    {
+        if (item) array.erase(element);
+        else object.erase(field);
+    }
+    return true;
+}
+
+JsonValue PlainRecord(const PrefabEntityRecord& record)
+{
+    PrefabAsset one;
+    one.records.push_back(record);
+    return Parse(SerializePrefabToJson(one)).Get("records")->At(0);
+}
+
+} // namespace
+
+bool PlanOverrides(ecs::World& world, EntityID root, assets::AssetRegistry& registry,
+                   script::ScriptRegistry* scripts, const PrefabAsset& source, OverridePlan& plan,
+                   int index, bool apply)
+{
+    plan = {};
+    const auto& view = std::as_const(world);
+    const auto* link = view.Get<PrefabInstanceComponent>(root);
+    if (!link || !DeserializePrefabFromJson(link->baselinePrefabJson, registry, plan.baseline) ||
+        source.Empty() || source.rootIndex >= source.records.size()) return false;
+    auto& base = plan.baseline;
+    if (base.records.size() != source.records.size() || base.rootIndex != source.rootIndex) return false;
+    plan.source = source;
+    std::unordered_map<std::string, EntityID> entities;
+    world.ForEachAlive([&](EntityID id) {
+        if (const auto* guid = view.Get<GuidComponent>(id)) entities[guid->guid] = id;
+    });
+    std::unordered_map<std::string, std::string> toAsset, toInstance;
+    std::unordered_map<std::string, EntityID> bound;
+    for (size_t i = 0; i < source.records.size(); ++i)
+    {
+        const auto id = Id(source, i);
+        const auto& record = source.records[i];
+        if (Id(base, i) != id || base.records[i].parentIndex != record.parentIndex ||
+            record.sourceGuid != base.records[i].sourceGuid) return false;
+        for (const auto& binding : link->bindings)
+            if (binding.recordId == id && !binding.entityGuid.empty() && entities.contains(binding.entityGuid))
+            {
+                bound[id] = entities.at(binding.entityGuid);
+                if (!record.sourceGuid.empty())
+                {
+                    toAsset[binding.entityGuid] = record.sourceGuid;
+                    toInstance[record.sourceGuid] = binding.entityGuid;
+                }
+            }
+    }
+    if (!bound.contains(Id(source, source.rootIndex)) || bound.at(Id(source, source.rootIndex)) != root) return false;
+    for (size_t i = 0; i < source.records.size(); ++i)
+    {
+        const auto id = Id(source, i);
+        if (!bound.contains(id)) continue;
+        const auto entity = bound.at(id);
+        EntityID cursor = entity;
+        for (size_t n = 0; cursor != root && n <= world.EntityCount(); ++n)
+        {
+            if (view.Has<PrefabInstanceComponent>(cursor)) break;
+            const auto* parent = view.Get<ParentComponent>(cursor);
+            if (!parent) break;
+            cursor = parent->parent;
+        }
+        if (cursor != root) continue; // detached or owned by a nested instance
+        auto local = Capture(world, entity, registry, scripts);
+        RemapScriptReferences(local, toAsset);
+        auto before = PlainRecord(local);
+        auto disk = PlainRecord(source.records[i]);
+        auto baseline = PlainRecord(base.records[i]);
+        Overrides paths;
+        CollectOverrides(baseline, before, paths);
+        Overrides retained;
+        for (const auto& binding : link->bindings)
+            if (binding.recordId == id)
+                for (const auto& path : binding.overriddenProperties)
+                    if (path.starts_with("/") && !AtPath(before, path).IsNull())
+                    {
+                        paths.insert(path);
+                        retained.insert(path);
+                    }
+        std::vector<std::string> ordered(paths.begin(), paths.end());
+        std::sort(ordered.begin(), ordered.end());
+        bool changed = false;
+        for (const auto& path : ordered)
+        {
+            if (entity == root && (path == "/localPosition" || path == "/localRotation")) continue;
+            const auto& value = AtPath(before, path);
+            const auto& inherited = AtPath(disk, path);
+            if (Equal(value, inherited) && !retained.contains(path)) continue;
+            const bool conflict = !Equal(value, inherited) && !Equal(AtPath(baseline, path), inherited);
+            const int row = static_cast<int>(plan.fields.size());
+            plan.fields.push_back({entity, id, path, serialization::JsonValueToString(inherited),
+                                   serialization::JsonValueToString(value), conflict});
+            if ((index >= 0 && row != index) || conflict) continue;
+            const auto& selected = apply ? before : disk;
+            if (!CopyProperty(baseline, selected, path) ||
+                !CopyProperty(apply ? disk : before, selected, path)) return false;
+            changed = true;
+        }
+        if (!changed) continue;
+        base.records[i] = ReadMerged(baseline, registry);
+        if (apply) plan.source.records[i] = ReadMerged(disk, registry);
+        else
+        {
+            auto after = ReadMerged(before, registry);
+            RemapScriptReferences(after, toInstance);
+            RemapScriptReferences(local, toInstance);
+            plan.edits.push_back({entity, std::move(local), std::move(after)});
+        }
+    }
+    return true;
+}
+
+void CommitOverrides(ecs::World& world, EntityID root, assets::AssetRegistry& registry,
+                     script::ScriptRegistry* scripts, const OverridePlan& plan, int index)
+{
+    for (const auto& edit : plan.edits)
+        ApplyChanges(world, edit.entity, PlainRecord(edit.before), PlainRecord(edit.after), registry, scripts);
+    auto* link = world.Get<PrefabInstanceComponent>(root);
+    link->baselinePrefabJson = SerializePrefabToJson(plan.baseline);
+    for (size_t i = 0; i < plan.fields.size(); ++i)
+        if (index < 0 || int(i) == index)
+            for (auto& binding : link->bindings)
+                if (binding.recordId == plan.fields[i].record)
+                    std::erase(binding.overriddenProperties, plan.fields[i].path);
+}
+
 void LinkPrefabInstance(ecs::World& world, const PrefabAsset& prefab,
                         const PrefabInstance& instance, const std::string& assetPath, bool overrideTransform)
 {

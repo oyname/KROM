@@ -3,6 +3,7 @@
 // Inspector: Komponenten-Sektionen (Transform, Kamera, Licht, Mesh,
 // Material, Script, Physik/Kollision) und Environment.
 // =============================================================================
+#include "EditorOverrideMarkers.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include <utility>
 #include "core/PathUtf8.hpp"
@@ -1282,6 +1283,8 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
                                  const ImVec4* labelColor = nullptr,
                                  float vmin = 0.f, float vmax = 0.f) -> DragResult
     {
+        engine::addons::editor::MarkOverride(entity, std::strcmp(id, "##pos") == 0 ? "/localPosition" :
+            std::strcmp(id, "##rot") == 0 ? "/localRotation" : "/localScale");
         if (labelColor) ImGui::PushStyleColor(ImGuiCol_Text, *labelColor);
         value_ui::RowLabel(label);
         if (labelColor) ImGui::PopStyleColor();
@@ -1584,18 +1587,7 @@ static void DrawAlignToEditorViewButton(EditorFrameContext& ctx, EntityID entity
         + Translate("camera.align_to_view") + idSuffix;
     if (EditorSectionButton(label.c_str(), -1.f))
     {
-        EditComponents<TransformComponent>(ctx, "history.align_to_view", entity, [&] {
-            auto* transform = ctx.world.Get<TransformComponent>(entity);
-            if (!transform)
-                return;
-            const EditorCameraState& view = ctx.state.editorCamera;
-            const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entity);
-            const math::Vec3 worldScale = world ? world->scale : transform->localScale;
-            SetWorldTransform(ctx, entity, *transform,
-                math::Mat4::TRS(view.position,
-                                math::Quat::FromEulerDeg(view.pitchDeg, view.yawDeg, 0.f),
-                                worldScale));
-        });
+        EditorActions(ctx).AlignToView(entity);
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate(tooltipKey));
@@ -1629,6 +1621,9 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
 
     DrawAlignToEditorViewButton(ctx, entity, "##cam_align_view", "camera.align_to_view_tip");
 
+    if (!ctx.state.viewport2D && !ctx.state.viewportOrthographic && camera->projection == ProjectionType::Perspective &&
+        EditorSectionButton(Translate("cam.look"), -1.f)) EditorActions(ctx).LookThrough(entity);
+
     int projection = camera->projection == ProjectionType::Orthographic ? 1 : 0;
     const std::string projectionKey = MakeEditHistoryKey(entity, "camera.projection");
     const char* projectionNames[] = { Translate("camera.perspective"), Translate("camera.orthographic") };
@@ -1639,6 +1634,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
         CommitPendingComponentEdit(ctx, projectionKey);
     }
 
+    engine::addons::editor::MarkOverride(entity, "/camera/fovYDeg");
     const CameraComponent beforePrimaryValue = *camera;
     const std::string primaryValueKey = camera->projection == ProjectionType::Perspective
         ? MakeEditHistoryKey(entity, "camera.fov")
@@ -1658,6 +1654,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
             CommitPendingComponentEdit(ctx, primaryValueKey);
     }
 
+    engine::addons::editor::MarkOverride(entity, "/camera/nearPlane");
     const CameraComponent beforeNear = *camera;
     const std::string nearKey = MakeEditHistoryKey(entity, "camera.near");
     if (value_ui::DragFloat(TranslateLabel("camera.near", "Near").c_str(), &camera->nearPlane, 0.01f, 0.001f, camera->farPlane - 0.001f))
@@ -1665,6 +1662,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
     if (ImGui::IsItemDeactivatedAfterEdit())
         CommitPendingComponentEdit(ctx, nearKey);
 
+    engine::addons::editor::MarkOverride(entity, "/camera/farPlane");
     const CameraComponent beforeFar = *camera;
     const std::string farKey = MakeEditHistoryKey(entity, "camera.far");
     if (value_ui::DragFloat(TranslateLabel("camera.far", "Far").c_str(), &camera->farPlane, 1.0f, camera->nearPlane + 0.001f, 100000.f))
@@ -1676,20 +1674,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
     bool activeCamera = camera->isMainCamera;
     if (value_ui::Checkbox(TranslateLabel("camera.active", "Active Camera").c_str(), &activeCamera))
     {
-        std::vector<EditorComponentTarget> targets{{entity, ComponentTypeID<CameraComponent>::Get()}};
-        if (activeCamera)
-        {
-            ctx.world.View<CameraComponent>([&](EntityID other, const CameraComponent& candidate) {
-                if (other != entity && candidate.isMainCamera)
-                    targets.push_back({other, ComponentTypeID<CameraComponent>::Get()});
-            });
-        }
-        EditComponents(ctx, "history.active_camera", targets, [&] {
-            if (activeCamera)
-                SetExclusiveMainCamera(ctx, entity);
-            else
-                camera->isMainCamera = false;
-        });
+        EditorActions(ctx).MainCamera(entity, activeCamera);
     }
 
     {
@@ -2202,6 +2187,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
     if (ImGui::IsItemDeactivatedAfterEdit())
         CommitPendingComponentEdit(ctx, colorKey);
 
+    engine::addons::editor::MarkOverride(entity, "/light/intensity");
     const LightComponent beforeIntensity = *light;
     const std::string intensityKey = MakeEditHistoryKey(entity, "light.intensity");
     if (value_ui::DragFloat(TranslateLabel("field.intensity", "Intensity").c_str(), &light->intensity, 0.05f, 0.f, 100000.f))
@@ -2212,6 +2198,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
     if (light->type != LightType::Directional)
     {
         const float oldRange = light->range;
+        engine::addons::editor::MarkOverride(entity, "/light/range");
         const LightComponent beforeRange = *light;
         const std::string rangeKey = MakeEditHistoryKey(entity, "light.range");
         if (value_ui::DragFloat(TranslateLabel("light.range", "Range").c_str(), &light->range, 0.1f, 0.01f, 100000.f))
@@ -2562,12 +2549,8 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
     std::function<void()> deferredAction;
     const auto queueAssign = [&](int scope, const std::string& path) {
         deferredAction = [&ctx, entity, scope, path] {
-            EditComponents<MaterialComponent>(ctx, scope >= 0 ? "history.assign_material_slot" : "history.assign_material", entity, [&] {
-                if (scope >= 0)
-                    ApplyMaterialAssetToEntitySlot(ctx, entity, static_cast<uint32_t>(scope), PathFromUtf8(path));
-                else
-                    ApplyMaterialAssetToEntity(ctx, entity, PathFromUtf8(path));
-            });
+            EditorActions(ctx).Material({&entity, 1}, PathFromUtf8(path),
+                scope >= 0 ? std::optional<uint32_t>(scope) : std::nullopt);
         };
     };
     const auto queueCopy = [&](int scope, const std::string& path) {
@@ -3120,9 +3103,7 @@ static void DrawMaterialSection(EditorFrameContext& ctx, EntityID entity)
     }
     else if (!row.droppedPath.empty())
     {
-        EditComponents<MaterialComponent>(ctx, "history.assign_material", entity, [&] {
-            ApplyMaterialAssetToEntity(ctx, entity, PathFromUtf8(row.droppedPath));
-        });
+        EditorActions(ctx).Material({&entity, 1}, PathFromUtf8(row.droppedPath));
     }
 }
 
@@ -6929,6 +6910,7 @@ void DrawInspector(EditorFrameContext& ctx)
             {
                 // Reset/unpack live in the hierarchy context menu.
                 value_ui::TextDisabled("Prefab: %s",PathToUtf8(PathFromUtf8(link->prefabAssetPath).filename()).c_str());
+                engine::addons::editor::DrawOverrides(ctx, prefabRoot, selected);
                 ImGui::Separator(); break;
             }
             const auto* parent=std::as_const(ctx.world).Get<ParentComponent>(prefabRoot);
@@ -7181,7 +7163,7 @@ void DrawInspector(EditorFrameContext& ctx)
                     {
                         const char* materialPath = static_cast<const char*>(payload->Data);
                         if (materialPath && materialPath[0] != '\0')
-                            AssignMaterialAssetToEntities(ctx, group, PathFromUtf8(materialPath));
+                            EditorActions(ctx).Material(group, PathFromUtf8(materialPath));
                     }
                     ImGui::EndDragDropTarget();
                 }
@@ -7242,6 +7224,7 @@ void DrawInspector(EditorFrameContext& ctx)
         ImGui::SameLine();
     }
     ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x));
+    engine::addons::editor::MarkOverride(selected, "/name");
     if (auto* nc = ctx.world.Get<NameComponent>(selected))
     {
         char nameBuffer[128]{};
@@ -7280,6 +7263,7 @@ void DrawInspector(EditorFrameContext& ctx)
         value_ui::ActiveRowLayout().noLineUntilY = headNameBottom;
     if (!headIsCamera)
     {
+        engine::addons::editor::MarkOverride(selected, "/active");
         auto* activeComp = ctx.world.Get<ActiveComponent>(selected);
         bool isActive = (activeComp == nullptr) || activeComp->active;
         if (value_ui::Checkbox(TranslateLabel("field.active", "Active").c_str(), &isActive))
@@ -7517,7 +7501,7 @@ void DrawInspector(EditorFrameContext& ctx)
                 {
                     const char* matPath = static_cast<const char*>(payload->Data);
                     if (matPath && matPath[0] != '\0')
-                        AssignMaterialAssetToEntities(ctx, {&selected, 1}, PathFromUtf8(matPath));
+                        EditorActions(ctx).Material({&selected, 1}, PathFromUtf8(matPath));
                 }
                 ImGui::EndDragDropTarget();
             }

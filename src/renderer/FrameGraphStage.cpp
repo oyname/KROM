@@ -31,6 +31,7 @@ uint64_t FrameGraphStage::ComputeStructureKey(const FrameGraphStageContext& cont
     HashCombine(key, static_cast<uint64_t>(context.backgroundMode));
     HashCombine(key, context.enableBloom ? 1ull : 0ull);
     HashCombine(key, context.enableAmbientOcclusion ? 1ull : 0ull);
+    HashCombine(key, context.callbacks.reuseSceneTarget ? 1ull : 0ull);
     HashCombine(key, context.enableSelectionOutline ? 1ull : 0ull);
     HashCombine(key, context.enableScreenSpaceReflections ? 1ull : 0ull);
     HashCombine(key, context.enableDepthPrepass ? 1ull : 0ull);

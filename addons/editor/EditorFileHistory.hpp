@@ -3,6 +3,8 @@
 #include "addons/editor/EditorCommands.hpp"
 
 #include <filesystem>
+#include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -29,6 +31,23 @@ struct AssetPathRelocation
 // nullopt if the text is not JSON or holds no reference.
 [[nodiscard]] std::optional<std::string> RelocateJsonAssetReferences(const std::string& json,
                                                                      const AssetPathRelocation& relocation);
+
+struct ReferenceReport
+{
+    std::filesystem::path root;
+    std::string source, replacement;
+    std::set<std::string> files, references, dependencies, missing, unused, scripts, unreadable;
+    std::map<std::string, std::pair<std::string, std::string>> changes;
+    std::vector<std::string> live;
+    std::string openMaterial;
+    std::shared_ptr<assets::MaterialAsset> before, after;
+    bool environment = false;
+    bool directory = false;
+    bool blocked = false;
+};
+ReferenceReport InspectReferences(EditorFrameContext& ctx, const std::filesystem::path& source,
+                                  const std::string& replacement = {});
+bool ReplaceReferences(EditorFrameContext& ctx, const ReferenceReport& preview);
 
 // Files and folders moved aside for undo. While stored they live in a private
 // folder under <project>/editor/.history-trash; when the last history entry that

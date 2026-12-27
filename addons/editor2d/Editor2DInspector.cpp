@@ -481,17 +481,7 @@ void DrawCamera2DSection(EditorFrameContext& ctx, EntityID entity)
         bool active = camera->isMainCamera;
         if (value_ui::Checkbox(Label("camera.active", "camera2d_active").c_str(), &active))
         {
-            std::vector<EditorComponentTarget> targets{{entity, ComponentTypeID<CameraComponent>::Get()}};
-            std::as_const(ctx.world).View<CameraComponent>([&](EntityID other, const CameraComponent& candidate) {
-                if (active && other != entity && candidate.isMainCamera)
-                    targets.push_back({other, ComponentTypeID<CameraComponent>::Get()});
-            });
-            EditComponents(ctx, "history.active_camera", targets, [&] {
-                if (active)
-                    SetExclusiveMainCamera(ctx, entity);
-                else if (auto* edit = ctx.world.Get<CameraComponent>(entity))
-                    edit->isMainCamera = false;
-            });
+            EditorActions(ctx).MainCamera(entity, active);
         }
         UndoScope<CameraComponent, CameraBackgroundEqual> cameraUndo(ctx, entity, "camera_2d_background", "history.background_color");
         auto* edit = ctx.world.Get<CameraComponent>(entity);

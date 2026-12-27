@@ -1157,7 +1157,7 @@ namespace engine::assets {
             }
             else if (parts[0] == "texture" && parts.size() >= 3)
             {
-                MaterialParam p{}; p.name = parts[1]; p.type = MaterialParam::Type::Texture; p.texturePath = parts[2]; p.texture = LoadTexture(parts[2]); loaded.params.push_back(p);
+                MaterialParam p{}; p.name = parts[1]; p.type = MaterialParam::Type::Texture; p.texturePath = Trim(line.substr(line.find(parts[1], parts[0].size()) + parts[1].size())); p.texture = LoadTexture(p.texturePath); loaded.params.push_back(p);
             }
         }
         // Older PBR graphs saw the material-transformed mesh UV (not with box projection).

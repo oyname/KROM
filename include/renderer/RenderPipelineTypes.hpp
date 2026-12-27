@@ -23,6 +23,8 @@ struct FramePipelineCallbackEntry
 class FramePipelineCallbacks
 {
 public:
+    // A retained viewport is already shader-readable. Only UI and present run.
+    bool reuseSceneTarget = false;
     FramePipelineCallbacks() = default;
 
     void Register(std::string_view name, FramePipelinePassCallback callback)

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <span>
+#include <set>
 
 namespace engine::renderer::addons::editor {
 
@@ -29,6 +30,8 @@ void ResolveMaterialAssetBindings(EditorFrameContext& ctx, std::span<const Entit
 // verfuegbar sind und aktualisiert MaterialComponent.material-Handles.
 // Muss jedes Frame aufgerufen werden.
 void TickMaterialTextureSync(EditorFrameContext& ctx);
+// Rebind only the materials affected by a reference edit.
+void RefreshMaterialFiles(EditorFrameContext& ctx, const std::set<std::string>& paths);
 // Leert den projektübergreifenden SharedMaterialBindings-Cache.
 // Muss vor dem Laden eines neuen Projekts aufgerufen werden, damit
 // veraltete (materialPath, meshHandle)-Einträge aus der alten Session
@@ -56,6 +59,7 @@ void AssignTextureToSelectedMaterial(EditorFrameContext& ctx,
 bool SaveSelectedMaterialAsset(EditorFrameContext& ctx);
 // Writes the open material only if it has unsaved changes (scene save, editor exit).
 bool SaveSelectedMaterialAssetIfChanged(EditorFrameContext& ctx);
+MaterialHandle PreviewMaterial(EditorFrameContext& ctx, EntityID entity, const std::filesystem::path& path);
 bool ApplyMaterialAssetToEntity(EditorFrameContext& ctx,
                                 EntityID entity,
                                 const std::filesystem::path& materialPath);

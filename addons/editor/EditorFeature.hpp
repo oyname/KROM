@@ -107,8 +107,42 @@ struct EditorWindowPlacement
     uint32_t dockId = 0;
 };
 
+enum class ViewActivity { Realtime, Interactive, Idle };
+
+struct ViewSchedule
+{
+    bool enabled = false;
+    bool reused = false;
+    const char* reason = "disabled";
+    ViewActivity activity = ViewActivity::Realtime;
+    double settleUntil = 0, refreshAt = 0;
+    uint64_t previous = 0;
+
+    bool Reuse(double time, uint64_t signature, bool interacting, bool realtime)
+    {
+        if (!enabled || realtime)
+        {
+            activity = ViewActivity::Realtime;
+            return false;
+        }
+        if (activity == ViewActivity::Realtime || interacting || previous != signature)
+        {
+            previous = signature;
+            settleUntil = time + 0.35;
+            refreshAt = settleUntil + 0.5;
+        }
+        activity = time < settleUntil ? ViewActivity::Interactive : ViewActivity::Idle;
+        if (activity != ViewActivity::Idle) return false;
+        if (time < refreshAt) return true;
+        refreshAt = time + 0.5; // Backstop for asynchronous external updates.
+        return false;
+    }
+};
+
 struct EditorState
 {
+    ViewSchedule viewSchedule;
+    ViewMaterialOverride hoverMaterial{};
     EntityID               selectedEntity              = NULL_ENTITY;
     // Referenz im Inspector angeklickt: Hierarchie oeffnen und zum Objekt scrollen.
     EntityID               hierarchyRevealEntity       = NULL_ENTITY;
@@ -186,6 +220,10 @@ struct EditorState
     float                  materialPreviewPitchDeg    = 2.5f;
     float                  materialPreviewYawDeg      = 25.f;
     float                  materialPreviewDistance    = 4.05f;
+    EntityID pinnedCamera = NULL_ENTITY;
+    bool cameraGuides = false;
+    std::optional<EditorCameraState> previousView;
+    std::array<std::optional<EditorCameraState>, 3> bookmarks;
     bool                   cameraPreviewWindowOpen    = false;
     EntityID               cameraPreviewLastAutoOpenSelection = NULL_ENTITY;
     AssetBrowserState*     assetBrowser                = nullptr;

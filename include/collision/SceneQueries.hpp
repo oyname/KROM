@@ -36,6 +36,7 @@ struct RaycastHit
     EntityID entity = NULL_ENTITY;
     float distance = 0.f;
     Vec3 position{};
+    uint32_t submeshIndex = UINT32_MAX; // Only a triangle hit identifies a material slot.
     Vec3 normal{};
 };
 

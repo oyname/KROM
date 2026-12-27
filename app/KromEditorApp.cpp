@@ -3667,6 +3667,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 view,
                 m_cameraOptions.ambientColor,
                 m_cameraOptions.ambientIntensity);
+            view.materialOverride = m_editorState.hoverMaterial;
+            m_editorState.hoverMaterial = {};
             view.visibilityLayerMask &= ~renderer::LAYER_EDITOR_PREVIEW_MASK;
             // Prefab mode / model view: the scene lights are gone, light the object with the
             // prefab rig (see SyncPreviewLightRigs). Lights inside the prefab still apply.
@@ -3751,7 +3753,7 @@ int KromEditorApp::Run(IAppScene& scene)
         const bool navigatingEditorCamera =
             ImGui::GetCurrentContext() && ImGui::GetIO().MouseDown[1];
         const EntityID previewEntity = m_editorFrameCtx
-            ? m_editorFrameCtx->state.selectedEntity
+            ? (m_editorState.pinnedCamera.IsValid() ? m_editorState.pinnedCamera : m_editorState.selectedEntity)
             : NULL_ENTITY;
         const bool hasCameraPreviewSelection = previewEntity.IsValid() &&
             m_world &&
@@ -4089,6 +4091,90 @@ int KromEditorApp::Run(IAppScene& scene)
                 std::span<const renderer::OffscreenRenderRequest>(offscreenRequests.data(), offscreenRequestCount);
 #endif
 
+#ifdef KROM_EDITOR_HAS_IMGUI
+        auto& schedule = m_editorState.viewSchedule;
+        if (schedule.enabled && m_editorFrameCtx && ImGui::GetCurrentContext())
+        {
+            const auto& ui = m_editorState;
+            const auto& io = ImGui::GetIO();
+            const auto& world = std::as_const(*m_world);
+            bool realtime = !sceneInPanel || !drawEditorView || gameInPanel || m_playActive || sceneLoading ||
+                shadersCompiling || offscreenRequestCount || ui.animationPreviewActive || ui.playAllParticles ||
+                ui.surfaceCacheEnabled || ui.ssrEnabled || ui.gtaoSettings.enabled || ui.gpuOcclusion ||
+                ui.postAA == renderer::addons::forward::PostAAMode::Taa ||
+                ui.tonemap.exposureMode == renderer::addons::forward::ExposureMode::Auto ||
+                (m_tonemapSettings && m_tonemapSettings->exposureMode == renderer::addons::forward::ExposureMode::Auto) ||
+                ui.materialAssetLoadInFlight || view.materialOverride.material.IsValid();
+            schedule.reason = !sceneInPanel || !drawEditorView || gameInPanel ? "view" :
+                m_playActive ? "play" : sceneLoading || shadersCompiling ? "loading" :
+                offscreenRequestCount ? "offscreen" : ui.surfaceCacheEnabled ? "gi" :
+                ui.ssrEnabled ? "ssr" : ui.gtaoSettings.enabled ? "gtao" : ui.gpuOcclusion ? "occlusion" :
+                realtime ? "temporal-or-preview" : "";
+            const bool input = ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown() || io.MouseWheel != 0 ||
+                io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || ImGui::GetDragDropPayload();
+            uint64_t signature = 14695981039346656037ull;
+            const auto hash = [&]<class T>(const T& value) {
+                static_assert(std::is_trivially_copyable_v<T>);
+                const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
+                for (size_t i = 0; i < sizeof(value); ++i) signature = (signature ^ bytes[i]) * 1099511628211ull;
+            };
+            if (!realtime && !input)
+            {
+                hash(view.view); hash(view.projection); hash(view.sceneOutputRT.value); hash(view.sceneOutputTex.value);
+                hash(view.sceneOutputWidth); hash(view.sceneOutputHeight); hash(view.debugFlags); hash(view.clearColor);
+                hash(view.backgroundMode); hash(ui.selectedEntity.value); hash(ui.showSelectionOutline);
+                hash(ui.snap.showGrid); hash(ui.showEditorIcons); hash(ui.gizmoMode); hash(ui.tonemap.exposureEv);
+                hash(ui.tonemap); hash(ui.shading); hash(ui.environmentEnableIBL);
+                hash(ui.environmentIntensity); hash(ui.msaaSamples); hash(ui.postAA);
+                for (auto id : ui.multiSelection) hash(id.value);
+                world.ForEachAlive([&](EntityID id) {
+                    if (renderer::addons::editor::IsEditorRuntimeEntity(*m_editorFrameCtx, id)) return;
+                    if (world.Has<AnimationPlayerComponent>(id) || world.Has<ParticleEmitterComponent>(id))
+                    {
+                        schedule.reason = "animation-or-particles";
+                        realtime = true;
+                    }
+                    if (const auto* light = world.Get<LightComponent>(id)) hash(*light);
+                    hash(id.value);
+                    if (const auto* transform = world.Get<WorldTransformComponent>(id)) hash(transform->matrix);
+                    if (const auto* active = world.Get<ActiveComponent>(id)) hash(active->active);
+                    if (const auto* visible = world.Get<VisibilityComponent>(id)) hash(visible->visible);
+                    if (const auto* mesh = world.Get<MeshComponent>(id)) { hash(mesh->mesh.value); hash(mesh->visible); }
+                    if (const auto* material = world.Get<MaterialComponent>(id))
+                    {
+                        hash(material->material.value);
+                        realtime |= !material->materialOverrideSource.empty();
+                        for (const auto& slot : material->slotOverrides)
+                        {
+                            hash(slot.submeshIndex); hash(slot.material.value);
+                            realtime |= !slot.materialOverrideSource.empty();
+                        }
+                    }
+                });
+                m_assetRegistry.materials.ForEach([&](auto handle, const auto& asset) {
+                    hash(handle.value); hash(asset.lastModifiedTimestamp);
+                    realtime |= asset.templateName == "custom";
+                    for (const auto& node : asset.graph.nodes)
+                        realtime |= node.type == assets::MaterialNodeType::Time || node.uvScroll.x != 0 || node.uvScroll.y != 0;
+                });
+                m_assetRegistry.textures.ForEach([&](auto handle, const auto& asset) {
+                    hash(handle.value); hash(asset.lastModifiedTimestamp); hash(asset.state);
+                });
+                m_assetRegistry.meshes.ForEach([&](auto handle, const auto& asset) {
+                    hash(handle.value); hash(asset.geometryRevision); hash(asset.state);
+                });
+            }
+            if (realtime && !*schedule.reason) schedule.reason = "dynamic-material";
+            schedule.reused = schedule.Reuse(ImGui::GetTime(), signature, input, realtime);
+            frameCallbacks.reuseSceneTarget = schedule.reused;
+        }
+        else
+        {
+            schedule.reused = false;
+            schedule.reason = "disabled";
+            schedule.activity = renderer::addons::editor::ViewActivity::Realtime;
+        }
+#endif
         if (!m_renderLoop.Tick(*m_world, m_materialSystem, view, m_timing, frameCallbacks, activeOffscreenRequests))
         {
             if (m_renderLoop.ShouldExit())

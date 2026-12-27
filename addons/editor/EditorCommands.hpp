@@ -62,7 +62,8 @@ bool AssignModelMesh(EditorFrameContext& ctx, EntityID entity, const std::filesy
 // Gives all entities this material asset (slot materials included) in one undo
 // step and opens it in the material editor.
 bool AssignMaterialAssetToEntities(EditorFrameContext& ctx, std::span<const EntityID> entities,
-                                   const std::filesystem::path& material);
+                                   const std::filesystem::path& material,
+                                   std::optional<uint32_t> slot = std::nullopt);
 void BeginPendingSceneEdit(EditorFrameContext& ctx,
                            const std::string&  key,
                            const char*         label);
@@ -241,5 +242,34 @@ void AddToMultiSelection(EditorFrameContext& ctx, EntityID id);
 void ClearMultiSelection(EditorFrameContext& ctx);
 // Selects exactly these entities; active becomes the inspector's primary entity.
 void SetMultiSelection(EditorFrameContext& ctx, std::span<const EntityID> entities, EntityID active);
+
+// Frame-scoped public command surface shared by panels, extensions and MCP.
+// Entity handles must be resolved again after undo. Keep stable ids between frames.
+class EditorActions
+{
+public:
+    explicit EditorActions(EditorFrameContext& frame) : ctx(frame) {}
+    EditorEntityId Id(EntityID e) const { return GetStableEditorEntityId(ctx, e); }
+    EntityID Resolve(EditorEntityId id) const { return ResolveEditorEntity(ctx, id); }
+    bool Material(std::span<const EntityID> targets, const std::filesystem::path& path,
+                  std::optional<uint32_t> slot = {}) const
+    {
+        return AssignMaterialAssetToEntities(ctx, targets, path, slot);
+    }
+    bool Patch(EntityID entity, uint32_t type, const serialization::JsonValue& fields,
+               std::string& error, std::vector<std::string>& ignored) const
+    {
+        return SetEditorComponentFields(ctx, entity, type, fields, error, ignored);
+    }
+    bool MainCamera(EntityID camera, bool active) const;
+    bool AlignToView(EntityID entity) const;
+    bool LookThrough(EntityID camera) const;
+    bool Navigate(EditorCameraState view) const;
+    bool Back() const;
+    bool Undo() const { return UndoEditorHistory(ctx); }
+    bool Redo() const { return RedoEditorHistory(ctx); }
+private:
+    EditorFrameContext& ctx;
+};
 
 } // namespace engine::renderer::addons::editor

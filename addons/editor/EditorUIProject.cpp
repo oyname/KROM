@@ -3,6 +3,7 @@
 // Projekt- und Szenen-Verwaltung: Startbildschirm, Dialoge, Menueleiste,
 // Projekt-Einstellungen, Szenen-Manager, Prefab speichern/spawnen.
 // =============================================================================
+#include "EditorExchange.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include <utility>
 #include "addons/editor/EditorCard.hpp"
@@ -875,6 +876,30 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     ImGui::MenuItem(Translate("toolbar.icons"), nullptr, &state.showEditorIcons);
     ImGui::SetItemTooltip("%s", Translate("toolbar.icons_tip"));
     ImGui::MenuItem(Translate("settings.show_selection_outline"), nullptr, &state.showSelectionOutline);
+    if (ImGui::BeginMenu(Translate("cam.views"), !state.viewport2D && !state.viewportOrthographic))
+    {
+        if (ImGui::MenuItem(Translate("cam.back"), nullptr, false, state.previousView.has_value()))
+            EditorActions(ctx).Back();
+        for (int i = 0; i < 3; ++i)
+        {
+            ImGui::PushID(i);
+            auto& entry = state.bookmarks[i];
+            ImGui::Text("%d", i+1);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(Translate("cam.store"))) entry = state.editorCamera;
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!entry);
+            if (ImGui::SmallButton(Translate("cam.recall")) && entry) EditorActions(ctx).Navigate(*entry);
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndMenu();
+    }
+    ImGui::MenuItem(Translate("view.demand"), nullptr, &state.viewSchedule.enabled);
+    ImGui::SetItemTooltip("%s", Translate("view.tip"));
+    if (state.viewSchedule.enabled)
+        ImGui::TextDisabled("%s", Translate(state.viewSchedule.activity == ViewActivity::Idle ? "view.idle" :
+            state.viewSchedule.activity == ViewActivity::Interactive ? "view.interactive" : "view.realtime"));
     ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
     ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));
     ImGui::MenuItem(Translate("settings.show_performance"), nullptr, &state.showPerfOverlay);
@@ -3398,6 +3423,8 @@ void RunEditorHistoryShortcuts(EditorFrameContext& ctx)
 
 void DrawFileMenuBar(EditorFrameContext& ctx)
 {
+    static bool exchangeOpen = false;
+    exchange::Draw(ctx, exchangeOpen);
     bool requestExport = false;
     bool requestWebPreview = false;
     bool requestWebExport = false;
@@ -3547,6 +3574,7 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
 
         if (ImGui::BeginMenu(LocalizedLabel("menu.scene").c_str()))
         {
+            ImGui::MenuItem(Translate("exchange.title"), nullptr, &exchangeOpen, !ctx.playActive && !IsInPrefabMode(ctx.state));
             if (ImGui::BeginMenu(LocalizedLabel("menu.switch_scene", ICON_LC_REFRESH_CW "  ").c_str()))
             {
                 for (const auto& name : ctx.availableEditorScenes)
