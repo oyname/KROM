@@ -446,6 +446,206 @@ waren unter Linux nicht verfügbar. Zwölf mit DXC kompilierte und mit
 spirv-val geprüfte Shader-Varianten waren bei deaktivierten Schaltern
 bytegleich zur Basis.
 
+## Adaptive Strahlenrate und Speicherzugriffe auf Dreiecke
+
+Basis 68d649b. Beide Schalter sind standardmäßig aus und werden bei Bedarf
+vor dem Start auf `1` gesetzt.
+
+- `KROM_OPT_RC_STABLE` erweitert die vorhandene Viertelrate der Radiance
+  Cascades auf stabile, nahezu ebene Empfänger mit 96 bis 127 Bildpunkten.
+  Voraussetzung sind mindestens 24 stabile Bilder, ein quadrierter Betrag
+  der mittleren Normale ab 0,98, geringe Änderungen von Schwerpunkt,
+  Abdeckung und Normale sowie ein Verlauf mit `rcDecay > 0,82`.
+  Die Rotation der 8×4-Blöcke bleibt erhalten. Bei einem Wechsel der
+  Zelle oder Verlust der Historie steht sofort die volle Rate bereit.
+  Für andere Flächen bleibt die bisherige Logik aktiv. Das Verfahren
+  erkennt Änderungen am Empfänger, keine entfernten bewegten Schattenwerfer.
+- `KROM_OPT_BVH_TRIANGLE` hält im GI- und Cascades-Trace die Eckpunkte des
+  bisher nächsten Treffers bis zur Normalenberechnung bereit. Bei gleicher
+  Entfernung gewinnt wie zuvor der letzte gültige Treffer. Die Zahl der
+  statischen Zugriffsstellen auf den Dreieckspuffer im geprüften SPIR-V
+  sinkt in RC_TRACE von 3 auf 2 und in SC_KERNEL_TRACE von 8 auf 6.
+  Die zusätzlichen Werte können Register belegen. Cache-Effekte und
+  tatsächlich übertragene Bytes wurden nicht gemessen.
+
+### Level 3 auf der GTX 1660 SUPER
+
+Vulkan Release, Play mit 1.000 rotierenden Modellen und 2.006 Entitäten.
+Die fünf Desktop-Experimente und BVH4-Refit waren wie bei den vorherigen
+Tests aktiv. Die sieben vorherigen Shader-Schalter blieben aus.
+Je 60 Aufwärm- und 300 Messbilder. Die FPS-Läufe folgten der Tabellenfolge
+und dann der umgekehrten Reihenfolge mit zusätzlicher Referenz in der Mitte.
+Die GPU-Zeiten in ms sind geglättete Endwerte separater Profilerläufe.
+
+| Variante | FPS je Lauf | Ø FPS | GI-Trace | Cascades-Strahlen | GPU gesamt |
+|---|---|---:|---:|---:|---:|
+| Referenz | 75,0 / 74,5 / 76,8 | 75,43 | 1,555 | 1,788 | 12,471 |
+| Adaptive Rate | 73,9 / 74,9 | 74,40 | 1,574 | 1,837 | 13,225 |
+| BVH-Dreieck | 76,6 / 73,9 | 75,25 | 1,559 | 1,829 | 12,390 |
+| Beide | 74,4 / 75,0 | 74,70 | 1,567 | 1,878 | 13,224 |
+
+### Strahlen pro Stichprobe
+
+`KROM_PERF_RC_COUNTS=1` im Editor-Test mit `--perf` fordert an den
+Bildern 120, 181, 242 und 303 eine separate GPU-Kopie an. Das Auslesen
+beeinflusst die Laufzeit. Diese Durchläufe sind von der FPS-Auswertung
+ausgeschlossen. Die Zähler umfassen die Hemisphärenstrahlen und die
+gezielt auf Lichtquellen gerichteten Strahlen der Radiance Cascades.
+
+| Variante | Hemisphäre pro Bild | Ø Hemisphäre | Ø gezielt |
+|---|---|---:|---:|
+| Referenz | 49969 / 42704 / 40261 / 42939 | 43968,2 | 22987,2 |
+| Adaptive Rate | 41574 / 50528 / 40331 / 42801 | 43808,5 | 22966,2 |
+| Beide | 42196 / 41979 / 48717 / 43802 | 44173,5 | 23256,2 |
+
+### Bildvergleich
+
+Room 2 bei 960 × 540 mit GI hoch, 2× MSAA, TAA und Raytracing-Reflexionen.
+Für den gleichmäßigen Boden erhält die Fläche „Steine Boden Aussen“ das
+weiße Wandmaterial. Jeder Lauf startet bei Simulationsbild 379 nach
+360 Aufwärmbildern. Die vier Phasen umfassen je 120 Bilder. Angegeben
+sind mittlere absolute RGB-Abstände zur ersten Referenz auf der Skala
+0 bis 255. Die letzten Spalten zeigen die größten Helligkeitsschritte
+in 16×16-Testfeldern bei bewegtem Würfel.
+
+| Boden und Variante | Ruhe | Fahrt | Stopp | Bewegung | Wand | Boden |
+|---|---:|---:|---:|---:|---:|---:|
+| Weiß · Referenz | – | – | – | – | 0,543 | 3,005 |
+| Weiß · Adaptive Rate | 0,511 | 0,465 | 0,396 | 0,398 | 0,509 | 3,060 |
+| Weiß · BVH-Dreieck | 0,250 | 0,266 | 0,297 | 0,343 | 0,566 | 3,096 |
+| Weiß · Beide | 0,359 | 0,350 | 0,309 | 0,360 | 0,585 | 2,993 |
+| Weiß · Referenz 2 | 0,399 | 0,382 | 0,343 | 0,336 | 0,587 | 3,108 |
+| Stein · Referenz | – | – | – | – | 0,635 | 1,859 |
+| Stein · Beide | 0,258 | 0,233 | 0,216 | 0,246 | 0,697 | 1,729 |
+| Stein · Referenz 2 | 0,338 | 0,293 | 0,320 | 0,342 | 0,672 | 1,751 |
+
+### Bewertung der beiden Varianten
+
+Die adaptive Variante sendete in den vier Stichproben durchschnittlich
+0,36 % weniger Hemisphärenstrahlen. Mit beiden Schaltern waren es 0,47 %
+mehr als in der Referenz. Die Streuung zwischen Bildern der bewegten Szene
+überwiegt diese Unterschiede. Die Zähler meldeten keine Überläufe. Die
+Kombination lag im FPS-Test 0,73 FPS unter dem Referenzmittel. Beide
+Varianten bleiben deaktiviert.
+
+`python tests/gi_adaptive_queries.py` prüft die Ratenwahl in 14 Situationen
+und 256 Strahlen mit nahen, fernen, gleich weit entfernten und fehlenden
+Treffern. Auf der NVIDIA-Karte und unter Software-Vulkan bestanden alle
+Fälle. Die BVH-Trefferdaten einschließlich Normalen waren bitgleich.
+13 mit DXC kompilierte und mit spirv-val validierte Varianten ergaben
+bei ausgeschalteten Schaltern denselben SPIR-V-Code wie die Basis. Die
+vier CTest-Suiten bestanden mit beiden Schaltern und ohne sie.
+
+Die Auswertung von 3.840 synchronisierten Vulkan-Bildern und die visuellen
+Stichproben lieferten keinen eindeutigen Hinweis auf erneutes Wandflimmern
+oder schwarze Nachzieher. Beide waren laut Nutzer bereits behoben. Mit
+adaptiver Rate allein lagen die mittleren RGB-Abstände beim weißen Boden
+in allen Phasen über dem Abstand zwischen den Referenzen. Mit beiden
+Schaltern lag der maximale Helligkeitsschritt an der Wand beim Steinboden
+leicht über beiden Referenzen. Die Ursache ist offen. Die frühere Abdunklung
+an der roten Wand bei Screen Probes ist ein eigener, hier deaktivierter
+Versuch. Die DX11-Prüfung, gezielte Spiegelungstests und synchronisierte
+Bildfolgen in Level 3 fehlen weiterhin.
+
+### Auflösungstest für Level 3
+
+`KROM_PERF_GAME_HEIGHT` unterstützt 540, 720 und 1080 im Testprogramm
+`krom_editor_loading_tests --perf`. Die Einstellung fixiert die Spielansicht
+auf 16:9 und blendet die Szenenansicht aus. Die tatsächlichen Zielgrößen
+stehen im Log unter `PERF targets`. Beide neuen Optimierungen waren aus.
+Kamera, StressSpawner mit 1.000 Modellen, Qualitätsstufe und Editorfenster
+blieben gleich. Für jede Größe gab es zwei Durchläufe ohne Profiler in
+umgekehrter Reihenfolge und einen separaten GPU-Profilerlauf.
+
+| Spielansicht | FPS je Lauf | Ø FPS | Ø Bildzeit in ms | GPU in ms | Cascades | Opaque | GI-Trace | SSR-Trace |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 960x540 | 97,9 / 96,4 | 97,15 | 10,30 | 9,943 | 2,785 | 1,928 | 1,533 | 0,496 |
+| 1280x720 | 76,6 / 73,2 | 74,90 | 13,36 | 13,170 | 3,555 | 2,754 | 1,578 | 0,835 |
+| 1920x1080 | 43,7 / 44,8 | 44,25 | 22,60 | 23,981 | 5,799 | 4,944 | 2,832 | 1,901 |
+
+Bei 720p und 1080p lag die GPU-Auslastung laut nvidia-smi im Median bei
+97 bzw. 99 Prozent in beiden Messungen. Ausgewertet wurde ein mittlerer
+Ausschnitt aus den letzten 300 Bildern anhand von Logzeit und Bildzeit.
+Die Zuordnung ist näherungsweise. Der GPU-Profiler lief in anderen
+Durchgängen als die FPS-Messung, daher kann der geglättete GPU-Wert
+auch über der mittleren Bildzeit liegen. Mehr Pixel erhöhen die Kosten
+der Cascades, der undurchsichtigen Oberflächen und der Reflexionen.
+Das spricht für ein GPU-Limit dieser Konfiguration. Weder eine
+ausgereizte Speicherbandbreite noch eine absolute Leistungsgrenze des
+Renderers sind damit belegt.
+
+### Vergleich der Beleuchtungsverfahren
+
+Alle Messungen verwenden dieselbe Testkopie von Level 3 mit 1.000 bewegten
+Modellen, einer Lichtkomponente, GI hoch und 10 m Strahlenreichweite.
+Die ersten beiden Zeilen je Auflösung vergleichen die Renderpfade in
+der Reihenfolge Forward+, Forward, Forward, Forward+. Nur für den
+klassischen Pfad wird im Testprogramm `KROM_PERF_PLAIN_FORWARD=1` gesetzt.
+Der Editor verwendet standardmäßig Forward+ mit CPU-Kacheleinteilung.
+In der dritten Zeile ändert sich gegenüber Forward+ nur die Einstellung
+`giGather` von `cascades` auf `screen_probes`. Diese Durchläufe folgten
+auf die Forward-Vergleiche. Keine der neuen Shader-Optionen war aktiv.
+
+| Höhe | Renderpfad | GI | FPS je Lauf | Ø FPS | Opaque in ms | GI-Auswertung in ms | GPU gesamt in ms |
+|---|---|---|---|---:|---:|---:|---:|
+| 720p | Forward+ | Cascades | 76,1 / 76,4 | 76,25 | 2,817 | 4,095 | 13,264 |
+| 720p | Forward | Cascades | 77,1 / 73,9 | 75,50 | 2,832 | 4,079 | 13,261 |
+| 720p | Forward+ | Screen Probes | 80,2 / 78,5 | 79,35 | 2,229 | 3,439 | 12,070 |
+| 1080p | Forward+ | Cascades | 43,5 / 44,7 | 44,10 | 4,933 | 6,621 | 23,461 |
+| 1080p | Forward | Cascades | 44,2 / 43,8 | 44,00 | 5,147 | 6,401 | 22,607 |
+| 1080p | Forward+ | Screen Probes | 41,4 / 42,1 | 41,75 | 4,803 | 7,277 | 23,264 |
+
+Die Spalte GI-Auswertung umfasst bei Cascades den Hauptpass einschließlich
+seiner Unterpässe sowie beide Weichzeichner und die Hochskalierung. Bei
+Screen Probes ist es SurfaceCacheApply. Die gemeinsame Berechnung des
+Surface Cache ist in beiden Fällen nur in der Gesamtzeit enthalten.
+Ein Szenenvergleich mit nur einem gerichteten Licht lässt keine Aussage
+über den Nutzen von Forward+ mit vielen lokalen Lichtquellen zu. Der
+klassische Forward-Pfad hat außerdem keine gleichwertige Unterstützung
+für raytracende Punkt- und Spotlichtschatten.
+
+Der Wechsel zu klassischem Forward brachte in dieser Szene keinen messbaren
+Vorteil. Bei 720p lieferten Screen Probes im Mittel 3,10 FPS mehr als
+Radiance Cascades, bei 1080p 2,35 FPS weniger. Eine zusätzliche Folge
+mit 480 Bildern in Room 2 zeigte sichtbare Unterschiede in der indirekten
+Beleuchtung am Würfel und am Übergang von Wand und Boden. Der maximale
+Helligkeitsschritt im weißen Bodentestfeld stieg mit Screen Probes auf
+4,33 gegenüber 3,01 und 3,11 in den Cascades-Referenzen. An der Wand sank
+er auf 0,25. Das ist keine Freigabe für einen Wechsel des GI-Verfahrens.
+
+Bei 1080p entfielen im profilierten Forward+-Durchlauf mit Cascades
+10,76 von 23,46 ms auf Surface Cache, Cascades, deren Filterung und
+Fernschatten. Die Reflexionspässe belegten weitere 3,36 ms. Unterpässe
+wurden nicht doppelt gezählt. Diese Werte zeigen, wo ein Vergleich mit
+einer anderen Engine ansetzen sollte. Sie sagen nicht vorher, wie viel
+Zeit ein anderer Algorithmus bei vergleichbarer Bildqualität spart.
+
+### Release-Laufzeit ohne Editor
+
+Separater Linux-Vulkan-Test mit der Release-Laufzeit für DemoProject
+und einer Kopie der Projektdaten. Der temporäre Startcode instrumentiert
+die normale Spielschleife. Kein verpackter Windows-Export. Unsichtbares
+Fenster, unbegrenzte Bildrate, Ton aus, Level 3 als sechste Szene,
+1.000 bewegte Modelle im SingleLoop. Nach Ende der Shader-Kompilierung
+jeweils 120 Aufwärmbilder und 300 Messbilder. Je Größe lief GI in der
+Reihenfolge an, aus, aus, an. Ausschließlich giEnabled wurde zwischen
+den Durchgängen derselben Auflösung geändert. Die Reflexionen blieben
+aktiv. Die beiden neuen Shader-Schalter waren aus.
+
+| Höhe | GI | FPS je Lauf | Ø FPS | Ø Bildzeit in ms |
+|---|---|---|---:|---:|
+| 720p | Cascades | 75,89 / 76,11 | 76,00 | 13,16 |
+| 720p | aus | 152,35 / 160,67 | 156,51 | 6,39 |
+| 1080p | Cascades | 44,98 / 44,82 | 44,90 | 22,27 |
+| 1080p | aus | 90,05 / 87,87 | 88,96 | 11,24 |
+
+Das Abschalten der GI dient der Kostentrennung. Es verändert die
+Beleuchtung und ist keine Optimierung bei gleicher Bildqualität.
+Der Vergleich gilt innerhalb dieser KROM-Testkopie. Für einen direkten
+Vergleich mit Godot fehlen interne Auflösung, identische GI- und
+Reflexionseinstellungen und ein entsprechender Messlauf auf demselben
+Rechner.
+
 ## Wiederholen
 
 1. `krom_editor_loading_tests` für Vulkan und auf Windows zusätzlich

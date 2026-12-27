@@ -1094,12 +1094,21 @@ void main(uint3 id : SV_DispatchThreadID)
     const float3 norm = n * 127.0f + 128.0f;
     const uint old = gWork[info + 3u];
     float age = 0.0f;
+#ifdef KROM_OPT_RC_STABLE
+    bool settledPlane = false;
+#endif
     if (old != RC_NONE && rcDecay > 0.0f && coverage >= 16u)
     {
         const float4 prev = RcBytes(gLast[RC_RECEIVER + 2u * old]);
         const float4 prevN = RcBytes(gLast[RC_RECEIVER + 2u * old + 1u]);
         if (all(abs(pos - prev) < float4(8, 8, 8, 2)) && all(abs(norm - prevN.xyz) < 10.0f))
             age = min(prevN.w + 1.0f, 255.0f);
+#ifdef KROM_OPT_RC_STABLE
+        // Only extend the quarter-rate tier to nearly planar receivers.
+        // Tight local deltas reject changes before the normal age reset.
+        settledPlane = dot(n, n) >= 0.98f && all(abs(pos - prev) < float4(2, 2, 2, 1)) &&
+                       all(abs(norm - prevN.xyz) < 3.0f);
+#endif
     }
     gState[RC_RECEIVER + 2u * id.x] = RcPackBytes(pos);
     gState[RC_RECEIVER + 2u * id.x + 1u] = RcPackBytes(float4(norm, age));
@@ -1111,6 +1120,12 @@ void main(uint3 id : SV_DispatchThreadID)
     uint skip = 0u;
     if (rcDecay > 0.65f && age >= 4.0f)
         skip = rcDecay > 0.8f && age >= 12.0f && coverage >= 128u ? 3u : 1u;
+#ifdef KROM_OPT_RC_STABLE
+    // Keep the existing 8x4 rotation and both emitter and hemisphere samples
+    // in phase. New and changing receivers retain their normal budget.
+    if (settledPlane && coverage >= 96u && age >= 24.0f && rcDecay > 0.82f)
+        skip = 3u;
+#endif
     // One reduction at a time. The adaptive hemisphere and the bound of the fast
     // mode choose their own share of the texels in RC_TRACE.
     if ((rcGuideRays != 0u && rcRayDivisor >= 2u) || (rcRayCap != 0u && coverage > rcRayCap))

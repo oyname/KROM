@@ -3785,10 +3785,49 @@ struct EditorLoadingSmokeTest final : IAppScene
         return true;
     }
 
+    // Debug readback adds substantial work. Use a separate run for ray counts.
+    bool perfRcCounts = std::getenv("KROM_PERF_RC_COUNTS") != nullptr;
+    int perfRcRequest = 0;
+    uint32_t perfGameHeight = 0u;
+
+    void SampleCascadeRays()
+    {
+        namespace rc = renderer::addons::radiance_cascades;
+        if (!app.m_radianceCascades)
+            return;
+        auto& cascades = *app.m_radianceCascades;
+        if (perfRcRequest && rc::RadianceCascadesDebugCopyReady(cascades))
+        {
+            const auto& work = cascades.debugCopy.work;
+            if (work.size() >= 16u)
+                std::printf("RC sample=%d hemisphere=%u aimed=%u overflow=%u\n",
+                            perfRcRequest, work[12], work[13], work[10] + work[11]);
+            perfRcRequest = 0;
+        }
+        // Sample all four phases of the 8x4 rotation, with recovery time
+        // after each readback. Never overwrite an outstanding copy.
+        if (!perfRcRequest && frames >= 120 && frames <= 303 && (frames - 120) % 61 == 0 &&
+            rc::RequestRadianceCascadesDebugCopy(cascades))
+            perfRcRequest = frames;
+    }
+
     bool UpdatePerf(AppSceneContext& context)
     {
         constexpr int kWarmup = 60;
         constexpr int kMeasured = 300;
+        // For resolution sweeps keep the desktop, camera and editor layout
+        // fixed. Only request a single 16:9 game view in this mode.
+        if (perfGameHeight)
+        {
+            auto& ui = *app.m_editorFrameCtx;
+            ui.gameViewVisible = true;
+            ui.gameViewRequestWidth = perfGameHeight * 16u / 9u;
+            ui.gameViewRequestHeight = perfGameHeight;
+            ui.sceneViewVisible = false;
+            ui.sceneViewRequestWidth = ui.sceneViewRequestHeight = 0;
+        }
+        if (perfRcCounts)
+            SampleCascadeRays();
         // KROM_PERF_SELECT=<Name>: Entity auswaehlen (Inspector-Kosten mitmessen).
         // GPU pass timing runs while the profiler shows its GPU section (bit 1 << 2,
         // kSectionGpu in EditorProfilerWindow.cpp); the window costs the same in both states.
@@ -3847,6 +3886,12 @@ struct EditorLoadingSmokeTest final : IAppScene
                 if (frameMs > ms * 2.0)
                     ++spikes;
             }
+            uint32_t lightComponents = 0u;
+            app.m_world->View<LightComponent>([&](EntityID, LightComponent&) { ++lightComponents; });
+            std::printf("PERF renderer=%s lightComponents=%u\n",
+                        app.m_forwardPlusActive ? "Forward+" : "Forward", lightComponents);
+            std::printf("PERF targets game=%ux%u scene=%ux%u\n",
+                        app.m_gameView.width, app.m_gameView.height, app.m_sceneView.width, app.m_sceneView.height);
             std::printf("PERF frame=%.2f ms (%.1f FPS) max=%.1f ms spikes(>2x)=%d scene=%s gtao=%s passes=%u"
                         " descriptorUpdates/frame=%.1f descriptorBinds/frame=%.1f"
                         " firstFrame=%.0f ms warmupEnd=%.0f ms\n",
@@ -4246,6 +4291,21 @@ struct EditorLoadingSmokeTest final : IAppScene
     }
     int Run()
     {
+        if (!perfProject.empty())
+        {
+            if (const char* height = std::getenv("KROM_PERF_GAME_HEIGHT"))
+            {
+                const std::string_view value(height);
+                if (value == "540") perfGameHeight = 540u;
+                else if (value == "720") perfGameHeight = 720u;
+                else if (value == "1080") perfGameHeight = 1080u;
+                else
+                {
+                    Check(false, "KROM_PERF_GAME_HEIGHT must be 540, 720 or 1080");
+                    return 1;
+                }
+            }
+        }
         std::vector<std::pair<std::filesystem::path, std::string>> previousSelections;
         std::vector<std::filesystem::path> buildDirs = {PathFromUtf8(KROM_BUILD_DIR)};
         if (externalProjectExport) buildDirs.push_back(PathFromUtf8(KROM_BUILD_DIR).parent_path() / "runtime-Release");
@@ -4307,7 +4367,9 @@ struct EditorLoadingSmokeTest final : IAppScene
         config.width = perfProject.empty() && !detachedWindow && materialPreviewCaptures.empty() ? 800 : 1920;
         config.height = perfProject.empty() && !detachedWindow && materialPreviewCaptures.empty() ? 600 : 1080;
         config.enableDebugLayer = perfProject.empty() || std::getenv("KROM_VALIDATION") != nullptr;
-        config.enableForwardPlus = true;
+        const char* plainForward = std::getenv("KROM_PERF_PLAIN_FORWARD");
+        config.enableForwardPlus = !(plainForward && std::string_view(plainForward) == "1" &&
+                                     (!perfProject.empty() || !galleryDir.empty()));
         config.enableGtao = std::getenv("KROM_PERF_GTAO_OFF") == nullptr;
         config.enableContactShadows = true;
         config.enableSurfaceCache = true;

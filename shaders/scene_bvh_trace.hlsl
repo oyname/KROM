@@ -491,12 +491,23 @@ bool TraceClosest(float3 origin, float3 direction, float tMin, float tMax, uint 
 #else
     const uint query = BVH_QUERY_VISIBILITY;
 #endif
+#if defined(KROM_OPT_BVH_TRIANGLE) && (defined(SC_KERNEL_TRACE) || defined(RC_TRACE))
+    // Preserve the exact winning vertices, including the last equal-t hit.
+    // Avoid reloading the triangle when computing the world-space normal.
+    BvhTriangle winner = (BvhTriangle)0;
+    BVH4_TRAVERSE(query, closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; winner = bvhTri; found = true;)
+#else
     BVH4_TRAVERSE(query, closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
+#endif
 
     if (found)
     {
         const BvhInstance inst = gInstances[hit.instance];
+#if defined(KROM_OPT_BVH_TRIANGLE) && (defined(SC_KERNEL_TRACE) || defined(RC_TRACE))
+        const BvhTriangle tri = winner;
+#else
         const BvhTriangle tri = gBlasTriangles[hit.triangleIndex];
+#endif
         const float3 w0 = BvhRowsPoint(inst.objectToWorld, tri.v0);
         const float3 w1 = BvhRowsPoint(inst.objectToWorld, tri.v1);
         const float3 w2 = BvhRowsPoint(inst.objectToWorld, tri.v2);
