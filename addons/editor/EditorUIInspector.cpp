@@ -6923,6 +6923,7 @@ void DrawInspector(EditorFrameContext& ctx)
             {
                 // Reset/unpack live in the hierarchy context menu.
                 value_ui::TextDisabled("Prefab: %s",PathToUtf8(PathFromUtf8(link->prefabAssetPath).filename()).c_str());
+                engine::addons::editor::DrawOverrides(ctx, prefabRoot, selected);
                 ImGui::Separator(); break;
             }
             const auto* parent=std::as_const(ctx.world).Get<ParentComponent>(prefabRoot);

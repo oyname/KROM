@@ -25,6 +25,8 @@
 #include "imgui.h"
 #endif
 
+#include "core/AtomicTextFile.hpp"
+#include <fstream>
 #include <algorithm>
 #include <unordered_set>
 #include <cfloat>
@@ -61,6 +63,135 @@ std::filesystem::path ResolveAbsPath(const EditorFrameContext& ctx,
 // ============================================================================
 //  ResolvePrefabBindings — Live-Link Kern
 // ============================================================================
+
+namespace {
+bool ReadOverrideSource(EditorFrameContext& ctx, EntityID root, OverridePreview& result,
+                        prefab::OverridePlan& plan, int index, bool apply)
+{
+    const auto* link = std::as_const(ctx.world).Get<PrefabInstanceComponent>(root);
+    if (!link || link->prefabAssetPath.empty()) return false;
+    std::error_code ec;
+    result.file = std::filesystem::canonical(ResolveAbsPath(ctx, link->prefabAssetPath), ec);
+    if (ec || result.file.extension() != ".prefab") return false;
+    if (!ctx.currentProjectRoot.empty())
+    {
+        const auto dir = std::filesystem::canonical(PathFromUtf8(ctx.currentProjectRoot) / "Assets", ec);
+        const auto relative = result.file.lexically_relative(dir);
+        if (ec || relative.empty() || *relative.begin() == "..") return false;
+    }
+    std::ifstream in(result.file, std::ios::binary);
+    result.bytes.assign(std::istreambuf_iterator<char>(in), {});
+    prefab::PrefabAsset source;
+    if (!in || !prefab::DeserializePrefabFromJson(result.bytes, ctx.registry, source) ||
+        !prefab::PlanOverrides(ctx.world, root, ctx.registry, ctx.scriptRegistry, source, plan, index, apply))
+        return false;
+    result.fields = plan.fields;
+    return true;
+}
+
+bool WriteChecked(const std::filesystem::path& path, const std::string& expected, const std::string& next)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::string bytes(std::istreambuf_iterator<char>(in), {});
+    if (!in || bytes != expected) return false;
+    in.close();
+    return WriteTextFileAtomically(path, next);
+}
+} // namespace
+
+bool InspectOverrides(EditorFrameContext& ctx, EntityID root, OverridePreview& result)
+{
+    prefab::OverridePlan plan;
+    return ReadOverrideSource(ctx, root, result, plan, -1, false);
+}
+
+bool EditOverrides(EditorFrameContext& ctx, EntityID root, const OverridePreview& preview, int index, bool apply)
+{
+    using namespace renderer::addons::editor;
+    prefab::OverridePlan plan;
+    OverridePreview now;
+    if (ctx.playActive || IsInPrefabMode(ctx.state) || index < -1 || index >= int(preview.fields.size()) ||
+        preview.fields.empty() || !ReadOverrideSource(ctx, root, now, plan, index, apply) ||
+        preview.file != now.file || preview.bytes != now.bytes || preview.fields != now.fields) return false;
+    for (size_t i = 0; i < now.fields.size(); ++i)
+        if ((index < 0 || int(i) == index) && now.fields[i].conflict) return false;
+    const char* label = apply ? "override.apply" : "override.revert";
+    if (!BeginEditorTransaction(ctx, label)) return false;
+    if (apply)
+    {
+        auto after = prefab::SerializePrefabToJson(plan.source);
+        if (!WriteChecked(now.file, now.bytes, after))
+        {
+            CommitEditorTransaction(ctx);
+            return false;
+        }
+        AddEditorTransactionOperation(ctx, {
+            [file = now.file, before = now.bytes, after](EditorFrameContext&) { return WriteChecked(file, after, before); },
+            [file = now.file, before = now.bytes, after](EditorFrameContext&) { return WriteChecked(file, before, after); }});
+    }
+    EditPrefabInstanceTree(ctx, label, root, [&] {
+        prefab::CommitOverrides(ctx.world, root, ctx.registry, ctx.scriptRegistry, plan, index);
+        if (!apply && ctx.assetPipeline)
+        {
+            auto affected = CollectPrefabInstanceEntities(ctx, root);
+            engine::addons::mesh_renderer::ResolveMeshAssetBindings(*ctx.assetPipeline, ctx.registry, ctx.world, affected);
+            ResolveMaterialAssetBindings(ctx, affected);
+        }
+        return true;
+    });
+    return CommitEditorTransaction(ctx);
+}
+
+#ifdef KROM_EDITOR_HAS_IMGUI
+void DrawOverrides(EditorFrameContext& ctx, EntityID root, EntityID selected)
+{
+    const bool expanded = ImGui::CollapsingHeader(Translate("override.title"));
+    const bool opened = ImGui::IsItemToggledOpen();
+    if (!expanded) return;
+    static OverridePreview preview;
+    static EntityID last = NULL_ENTITY;
+    static bool valid = false;
+    if (ImGui::SmallButton(Translate("refs.refresh")) || root != last || opened ||
+        (!ImGui::IsAnyItemActive() && ImGui::GetFrameCount() % 45 == 0))
+    {
+        last = root;
+        valid = InspectOverrides(ctx, root, preview);
+    }
+    if (!valid) { ImGui::TextWrapped("%s", Translate("override.stale")); return; }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu", preview.fields.size());
+    if (preview.fields.empty()) return;
+    int index = -2;
+    bool apply = false;
+    const auto buttons = [&](int row, bool conflict) {
+        ImGui::PushID(row);
+        ImGui::BeginDisabled(conflict || ctx.playActive);
+        if (ImGui::SmallButton(Translate(row < 0 ? "override.all" : "override.apply"))) { index = row; apply = true; }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(Translate(row < 0 ? "override.reset" : "override.revert"))) index = row;
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    };
+    buttons(-1, std::any_of(preview.fields.begin(), preview.fields.end(), [](const auto& f) {return f.conflict;}));
+    for (size_t i = 0; i < preview.fields.size(); ++i)
+    {
+        const auto& field = preview.fields[i];
+        const auto* name = ctx.world.IsAlive(field.entity) ? std::as_const(ctx.world).Get<NameComponent>(field.entity) : nullptr;
+        ImGui::Separator();
+        ImGui::TextColored(field.conflict ? ImVec4(1,.4f,.3f,1) : ImVec4(.4f,.8f,1,1),
+            "%s %s %s", field.entity == selected ? "*" : "", name ? name->name.c_str() : field.record.c_str(), field.path.c_str());
+        ImGui::TextWrapped("%s  %s", Translate("override.source"), field.source.c_str());
+        ImGui::TextWrapped("%s  %s", Translate("override.local"), field.instance.c_str());
+        if (field.conflict) ImGui::TextWrapped("%s", Translate("override.stale"));
+        buttons(int(i), field.conflict);
+    }
+    if (index != -2)
+    {
+        valid = EditOverrides(ctx, root, preview, index, apply);
+        if (valid) last = NULL_ENTITY;
+    }
+}
+#endif
 
 bool ResetPrefabInstanceOverrides(EditorFrameContext& ctx, EntityID entity)
 {

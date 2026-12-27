@@ -28,3 +28,17 @@ ungenutzte Pfade sind Hinweise. Dynamische C++-Pfade bleiben unsicher. Ein Ersat
 gleicher Endung zeigt die betroffenen Dateien vor dem Schreiben. Bei Konflikten offene
 Editoren speichern und schließen und die Suche aktualisieren. Ungespeicherte
 Materialänderungen bleiben erhalten. Rückgängig stellt die ursprünglichen Dateien wieder her.
+
+## Prefab overrides / Prefab-Abweichungen
+
+Open Prefab overrides in the Inspector to compare fields against the source. A star
+marks the selected entity. Apply writes the source, Revert edits the bound instance.
+The panel skips root placement, detached children and nested instances. Conflicting
+source edits block the affected field and the group action. Undo checks the file first.
+Other instances inherit on the next prefab synchronization.
+
+Im Inspector zeigt Prefab-Abweichungen die Werte der Vorlage und der Instanz.
+Ein Stern markiert die Felder des ausgewählten Objekts. Übernehmen schreibt die
+Vorlage, Zurücksetzen die Instanz. Platzierung, abgetrennte Kinder und verschachtelte
+Instanzen bleiben geschützt. Konflikte sperren betroffene Felder und die Sammelaktion.
+Andere Instanzen erben die Änderung bei der nächsten Synchronisierung.

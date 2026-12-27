@@ -1097,6 +1097,8 @@ static void TestStructureHistoryRestoresSubtreeAndReferences(test::TestContext& 
     CHECK(ctx, retainedProbeIds.empty());
 }
 
+static std::string ReadWholeFile(const std::filesystem::path& path);
+
 static void TestPrefabStructureHistory(test::TestContext& ctx)
 {
     using namespace engine::addons::prefab;
@@ -1137,6 +1139,34 @@ static void TestPrefabStructureHistory(test::TestContext& ctx)
     CHECK_VALID(ctx, child);
     CHECK_EQ(ctx, GetEntityParent(editor, root), outside);
     CHECK_EQ(ctx, GetEntityParent(editor, child), root);
+
+    {
+        using namespace engine::addons::editor;
+        world.Get<NameComponent>(child)->name = "Edited";
+        world.Get<TransformComponent>(root)->localPosition.x = 33.f;
+        world.Get<TransformComponent>(child)->localScale.x = 3.f;
+        OverridePreview preview;
+        CHECK(ctx, InspectOverrides(editor, root, preview));
+        auto row = std::find_if(preview.fields.begin(), preview.fields.end(), [&](const auto& field) {
+            return field.path == "/name" && field.entity == child;
+        });
+        CHECK(ctx, row != preview.fields.end());
+        if (row != preview.fields.end())
+        {
+            CHECK(ctx, EditOverrides(editor, root, preview, int(row - preview.fields.begin()), true));
+            CHECK(ctx, ReadWholeFile(path).find("Edited") != std::string::npos);
+            CHECK(ctx, UndoEditorHistory(editor));
+            CHECK(ctx, ReadWholeFile(path).find("Edited") == std::string::npos);
+            CHECK(ctx, RedoEditorHistory(editor) && UndoEditorHistory(editor));
+            CHECK(ctx, InspectOverrides(editor, root, preview));
+            CHECK(ctx, EditOverrides(editor, root, preview, -1, false));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Old node"));
+            CHECK_EQ(ctx, world.Get<TransformComponent>(root)->localPosition.x, 33.f);
+            CHECK(ctx, UndoEditorHistory(editor));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Edited"));
+            CHECK(ctx, RedoEditorHistory(editor));
+        }
+    }
 
     CHECK(ctx, ReparentEntity(editor, child, outside));
     const auto local = CreateEmptyEntity(editor, "Local node", child);
