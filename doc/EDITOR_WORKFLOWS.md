@@ -77,6 +77,10 @@ Add-ons can include addons/editor/EditorCommands.hpp and use EditorActions(ctx)
 for Material, Patch, MainCamera, LookThrough, AlignToView, Navigate, Back, Undo,
 Redo, Id and Resolve. Construct it per frame. Use Id/Resolve across history replay.
 
+Add-ons nutzen EditorActions(ctx) aus addons/editor/EditorCommands.hpp pro Frame.
+Bei Undo und Redo können sich die Entity-Handles ändern. Mit Id die stabile Kennung
+merken und mit Resolve das aktuelle Handle abfragen.
+
 ## Graphs / Graphen
 
 Hover a material or animation controller canvas and press Home to frame the nodes.
@@ -105,3 +109,41 @@ und für die nächste Runde einen neuen Stand merken. Konflikte sperren den Impo
 Der asynchrone Austausch umfasst Namen, Transform, Aktivität, Sichtbarkeit, Lichtfarbe,
 Reichweite, Intensität, Schatten, Kamera-Blickwinkel und Hintergrundfarbe bestehender
 Objekte. Struktur, Dateien und Skripte bleiben lokal. Höchstgröße 4 MiB.
+
+## Verification / Prüfung
+
+With an existing Windows Release configuration in out/build, run these commands
+one at a time in a Visual Studio developer shell. The second runs the focused
+asset, viewport, prefab and editor command suites. It does not evaluate GPU images.
+
+Bei bestehender Windows-Release-Konfiguration in out/build die Befehle in der
+Visual-Studio-Entwicklerkonsole nacheinander ausführen. Der zweite Befehl prüft
+Assets, Viewport, Prefabs und Editorbefehle. Die Bildprüfung erfolgt separat.
+
+    cmake --build out/build --target krom_tests krom_editor_vulkan krom_editor_dx11 -j2
+    out\build\bin\krom_tests.exe --editor-workflows
+
+Run the following checks separately on DirectX 11 and Vulkan, first with onDemand
+disabled and then enabled. Match settings, resolution, camera path and timing.
+
+* In a static Scene view, inspect editor_status after the settling interval. Check
+  that the UI remains responsive in Idle. Change a light without moving it and
+  verify immediate redraw. Check periodic redraw separately from reuse.
+* During Play and with GI or temporal effects enabled, verify Realtime. With GI,
+  use large, evenly lit walls and floors. Compare sequences at rest, during slow
+  travel, just after stopping and with moving objects. Record prior artifacts and
+  check for flicker, migrating blotches, brightness jumps and unstable reflections.
+  Keep the feature off by default until the sequences pass on both backends.
+
+Auf DirectX 11 und Vulkan separat mit gleichen Einstellungen, Auflösung, Kamerafahrt
+und zeitlichem Ablauf prüfen. Zuerst onDemand ausschalten, dann einschalten.
+
+* Bei statischer Szenenansicht nach der Beruhigungszeit editor_status abfragen.
+  Im Ruhezustand die UI bedienen. Eine Lichtquelle ohne Bewegung ändern und die
+  unmittelbare Aktualisierung prüfen. Periodische Neuzeichnung getrennt prüfen.
+* In Play sowie bei GI oder temporalen Verfahren Echtzeit prüfen. Mit GI große,
+  gleichmäßig beleuchtete Wände und Böden verwenden. Bildfolgen im Stillstand,
+  auf langsamer Fahrt, direkt nach dem Anhalten und mit bewegten Objekten vergleichen.
+  Vorhandene Artefakte festhalten und auf Flimmern, wandernde Flecken, Helligkeitssprünge
+  und instabile Reflexionen achten. Bis beide Backends die Prüfung bestehen, bleibt
+  die Funktion standardmäßig aus.
