@@ -14,30 +14,28 @@ Rückgängig stellt lokale Änderungen wieder her.
 
 ## Assets
 
-Right-click an asset and choose Find references / dependencies. The scan starts from
+In **Assets**, right-click a file and choose **Find references / dependencies**. Choose a file with the same extension in **Replace references**, review the affected files and select **Apply replacement**. The scan starts from
 scene JSON, .kscene files and live components. Missing and possibly unused paths are
-hints. C++ and dynamic paths cannot be resolved reliably. Select a replacement of
-the same extension to preview the direct writes. A changed file invalidates the plan.
+hints. C++ and dynamic paths cannot be resolved reliably. A changed file invalidates the plan.
 Open controller and layout editors can block writes. Save and close them first.
 Material edits stay dirty. Undo restores the previous bytes, including pre-existing
 references to the destination.
 
-Im Kontextmenü eines Assets öffnet Verwendungen / Abhängigkeiten suchen die Analyse.
+Im Fenster **Assets** eine Datei rechts anklicken und **Verwendungen / Abhängigkeiten suchen** wählen. Unter **Verweise ersetzen** eine Datei mit gleicher Endung wählen, die Vorschau prüfen und **Ersetzung ausführen** anklicken.
 JSON-Szenen, .kscene und aktive Komponenten sind die Ausgangspunkte. Fehlende und
-ungenutzte Pfade sind Hinweise. Dynamische C++-Pfade bleiben unsicher. Ein Ersatz mit
-gleicher Endung zeigt die betroffenen Dateien vor dem Schreiben. Bei Konflikten offene
+ungenutzte Pfade sind Hinweise. Dynamische C++-Pfade bleiben unsicher. Bei Konflikten offene
 Editoren speichern und schließen und die Suche aktualisieren. Ungespeicherte
 Materialänderungen bleiben erhalten. Rückgängig stellt die ursprünglichen Dateien wieder her.
 
 ## Prefab overrides / Prefab-Abweichungen
 
-Open Prefab overrides in the Inspector to compare fields against the source. A star
+In the scene hierarchy, select a linked prefab instance or one of its children. Outside Prefab Mode, expand **Prefab overrides** below the prefab name in the Inspector. A star
 marks the selected entity. Blue bars highlight common overridden fields in the Inspector, red bars flag conflicts. Apply writes the source, Revert edits the bound instance.
 The panel skips root placement, detached children and nested instances. Conflicting
 source edits block the affected field and the group action. Undo checks the file first.
 Other instances inherit on the next prefab synchronization.
 
-Im Inspector zeigt Prefab-Abweichungen die Werte der Vorlage und der Instanz.
+In der Szenenhierarchie eine verknüpfte Prefab-Instanz oder eines ihrer Kinder auswählen. Außerhalb des Prefab-Modus im Inspector unter dem Prefab-Namen **Prefab-Abweichungen** aufklappen.
 Ein Stern markiert die Felder des ausgewählten Objekts. Blaue Balken zeigen häufige Abweichungen direkt im Inspector, rote Balken zeigen Konflikte. Übernehmen schreibt die
 Vorlage, Zurücksetzen die Instanz. Platzierung, abgetrennte Kinder und verschachtelte
 Instanzen bleiben geschützt. Konflikte sperren betroffene Felder und die Sammelaktion.
@@ -45,17 +43,17 @@ Andere Instanzen erben die Änderung bei der nächsten Synchronisierung.
 
 ## Optional rendering / Optionales Rendering
 
-Enable Render on demand in the viewport settings for a static Scene panel.
+Click the layers icon next to **2D** in the viewport toolbar. Under **Overlays**, enable **Render on demand (experimental)** to reduce GPU work while the scene is idle.
 Realtime keeps drawing while the scene is dynamic or temporal effects are enabled.
 Interactive redraws through a 350 ms settling interval. Idle retains the scene target,
 runs UI and presentation and refreshes at least twice per second. CPU extraction
-still runs. This session-only experiment defaults to off pending motion tests.
+still runs. This experimental option is off by default and applies to the current session.
 
-Bei Bedarf rendern ist eine experimentelle Sitzungseinstellung im Ansichtsmenü.
+In der Werkzeugleiste des Viewports auf das Ebenensymbol neben **2D** klicken. Unter **Overlays** die Option **Bei Bedarf rendern (experimentell)** aktivieren, um die GPU bei ruhender Szene zu entlasten.
 Echtzeit bleibt bei dynamischen Szenen und temporalen Verfahren aktiv. Interaktiv
 zeichnet nach Eingaben noch 350 ms weiter. In Ruhe bleiben UI und Bildausgabe aktiv,
 die Szene wird mindestens zweimal pro Sekunde aktualisiert. Die CPU bereitet die
-Szene weiter vor. Bis zur Bildfolgenprüfung bleibt die Option standardmäßig aus.
+Szene weiter vor. Die Option gilt für die aktuelle Sitzung und ist standardmäßig ausgeschaltet.
 
 MCP render_settings_set / render_settings_get use onDemand. editor_status reports
 viewActivity, reuseSceneTarget and realtimeReason. Reset disables the experiment.
@@ -63,12 +61,12 @@ MCP meldet den Zustand und den Grund für Echtzeit über editor_status. Reset sc
 
 ## Camera and commands / Kamera und Befehle
 
-Pin a preview, switch cameras from the list and enable thirds. Go to camera copies
+Open the layers menu next to **2D**, enable **Preview** and select a scene camera. The separate **Camera Preview** window follows the selection until pinned. **Go to camera** copies
 a perspective pose and lens to the editor without roll. Store three session views
 in the viewport menu and return to the previous view. Scene alignment and main
 camera changes enter the undo stack. Navigation has its own Back action.
 
-Die Kameravorschau lässt sich anheften und mit einem Drittelraster versehen.
+Im Ebenenmenü neben **2D** die **Vorschau** aktivieren und eine Szenenkamera auswählen. Das eigene Fenster **Kameravorschau** folgt der Auswahl, bis eine Kamera angeheftet wird.
 Zur Kamera übernimmt die Perspektive ohne Rollwinkel. Im Ansichtsmenü lassen
 sich drei Positionen für die Sitzung merken. Vorherige Ansicht springt zurück.
 Ausrichten und Hauptkamera ändern sind rückgängig zu machen.
