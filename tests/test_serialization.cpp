@@ -618,12 +618,19 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, highProject.rendering.shadowLocalResolution, 2048u);
     CHECK(ctx, !highProject.rendering.giEnabled);
     CHECK_EQ(ctx, GetRenderQualityLevel(highProject.rendering), RenderQualityLevel::Custom);
-    // GI values are clamped, unknown names fall back.
+    // Clamp numeric values, preserve third-party gather IDs across saves.
     const auto oddGi = ReadProjectSettings(JsonParser::Parse(
         R"({"settings":{"rendering":{"giEnabled":false,"giGather":"x","giCascadeSpacing":5,"giGatherHistory":1,"giStrength":-1,"giQuality":"ultra","giRayLength":500,"giRayBudgetK":1,"giCellSize":9,"giCacheHistory":1}}})",
         error));
     CHECK(ctx, oddGi.rendering.giStored);
-    CHECK_EQ(ctx, oddGi.rendering.giGather, std::string("cascades"));
+    CHECK_EQ(ctx, oddGi.rendering.giGather, std::string("x"));
+    JsonWriter externalGi;
+    externalGi.BeginObject();
+    WriteProjectSettings(externalGi, oddGi);
+    externalGi.EndObject();
+    const auto restoredGi = ReadProjectSettings(JsonParser::Parse(externalGi.GetString(), error));
+    CHECK(ctx, error.empty());
+    CHECK_EQ(ctx, restoredGi.rendering.giGather, std::string("x"));
     CHECK_EQ(ctx, oddGi.rendering.giCascadeSpacing, 1.0f);
     CHECK_EQ(ctx, oddGi.rendering.giGatherHistory, 4u);
     CHECK_EQ(ctx, oddGi.rendering.giStrength, 0.0f);

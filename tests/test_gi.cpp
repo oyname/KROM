@@ -719,9 +719,13 @@ void TestGatherRegistration(test::TestContext& ctx)
     CHECK(ctx, cache.RegisterGather("second", second));
     CHECK(ctx, cache.SelectedGather() == first.get() && sc::ExternalGatherActive(cache));
     view->historyValid = true;
-    CHECK(ctx, !cache.SelectGather("missing"));
-    CHECK(ctx, cache.SelectGather("first") && view->historyValid);
-    CHECK(ctx, cache.SelectGather("second") && !view->historyValid);
+    cache.RequestGather("missing");
+    CHECK(ctx, cache.SelectedGatherId() == "first");
+    CHECK(ctx, cache.GatherIds() == (std::vector<std::string>{"screen_probes", "first", "second"}));
+    cache.RequestGather("first");
+    CHECK(ctx, view->historyValid);
+    cache.RequestGather("second");
+    CHECK(ctx, !view->historyValid);
     second->ready = false;
     CHECK(ctx, !sc::ExternalGatherActive(cache));
     CHECK(ctx, !cache.UnregisterGather("second", *first));
@@ -729,10 +733,14 @@ void TestGatherRegistration(test::TestContext& ctx)
     CHECK(ctx, cache.SelectedGather() == second.get());
     CHECK(ctx, cache.UnregisterGather("second", *second));
     CHECK(ctx, !cache.SelectedGather());
-    CHECK(ctx, cache.SelectGather("screen_probes"));
+    CHECK(ctx, cache.SelectedGatherId() == "screen_probes");
+    CHECK(ctx, cache.RegisterGather("second", second));
+    CHECK(ctx, cache.SelectedGather() == second.get());
+    cache.RequestGather("screen_probes");
     CHECK(ctx, cache.RegisterGather("first", first, true));
     CHECK(ctx, !cache.SelectedGather());
-    CHECK(ctx, cache.SelectGather("first") && cache.SelectedGather() == first.get());
+    cache.RequestGather("first");
+    CHECK(ctx, cache.SelectedGather() == first.get());
 }
 
 void TestSurfaceCacheReuse(test::TestContext& ctx)

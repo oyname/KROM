@@ -493,10 +493,13 @@ struct SurfaceCacheGpuResources
     SurfaceCacheSettings settings;
     bool                 supported = false;   // compute available on this backend
     // Register, select and remove providers only between frames. Screen
-    // probes are built in. A missing provider leaves the current choice intact.
+    // probes are built in. Projects may request a provider before initialization.
     [[nodiscard]] bool RegisterGather(std::string id, std::shared_ptr<ISurfaceCacheGather> provider,
                                       bool asDefault = false);
-    [[nodiscard]] bool SelectGather(const std::string& id);
+    void RequestGather(const std::string& id);
+    void ReportMissingGather();
+    [[nodiscard]] const std::string& SelectedGatherId() const noexcept { return m_selectedId; }
+    [[nodiscard]] std::vector<std::string> GatherIds() const;
     [[nodiscard]] bool UnregisterGather(const std::string& id, const ISurfaceCacheGather& owner);
     [[nodiscard]] const ISurfaceCacheGather* SelectedGather() const noexcept { return m_selectedGather.get(); }
 
@@ -585,7 +588,11 @@ struct SurfaceCacheGpuResources
 private:
     std::unordered_map<std::string, std::shared_ptr<ISurfaceCacheGather>> m_gathers;
     std::shared_ptr<ISurfaceCacheGather> m_selectedGather;
-    bool m_explicitSelection = false;
+    void ResolveGather();
+    std::string m_requestedId;
+    std::string m_defaultId;
+    std::string m_selectedId = "screen_probes";
+    bool m_missingGatherWarning = false;
 };
 
 } // namespace engine::renderer::addons::surface_cache

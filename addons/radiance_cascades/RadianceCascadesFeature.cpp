@@ -945,6 +945,7 @@ void TickRadianceCascades(Res& res)
 {
     const auto cache = res.surfaceCache.lock();
     const bool wanted = res.device && cache && cache->supported && res.settings.enabled &&
+                        cache->SelectedGatherId() == "cascades" &&
                         cache->settings.enabled && cache->settings.apply;
     if (!wanted)
     {

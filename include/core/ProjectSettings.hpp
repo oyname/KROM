@@ -83,7 +83,7 @@ struct ProjectRenderSettings
     // Dynamic diffuse GI (surface cache + radiance cascades add-ons,
     // doc/PLAN_GI.md). Editor and game read the same values.
     bool        giEnabled = false;
-    std::string giGather = "cascades";   // cascades (radiance cascades), screen_probes (final gather)
+    std::string giGather = "cascades";   // Stable provider ID, preserved even if the add-on is unavailable.
     float       giCascadeSpacing = 0.25f;   // m between the finest probes of the cascades
     uint32_t    giGatherHistory = 20u;      // frames a pixel of the final gather averages over (4..63)
     float       giStrength = 1.0f;          // 0 = probes/IBL only, 1 = GI
@@ -306,7 +306,7 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
         out.giStored = true;
     }
     if (const auto* v = object.Get("giGather"); v && v->IsString())
-        out.giGather = v->AsString() == "screen_probes" ? "screen_probes" : "cascades";
+        out.giGather = v->AsString().empty() ? "cascades" : v->AsString();
     number("giCascadeSpacing", out.giCascadeSpacing, 0.25f, 1.0f);
     count("giGatherHistory", out.giGatherHistory, 4.0, 63.0);
     number("giStrength", out.giStrength, 0.0f, 2.0f);
