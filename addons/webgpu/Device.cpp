@@ -1,4 +1,4 @@
-#include "Context.hpp"
+#include "Native.hpp"
 #include "BlockUpload.hpp"
 #include "Readback.hpp"
 #include "renderer/IDevice.hpp"
@@ -18,13 +18,17 @@ static void Unsupported(const char *operation)
 struct Fence final : IFence
 {
     std::shared_ptr<uint64_t> done;
-    explicit Fence(uint64_t n) : done(std::make_shared<uint64_t>(n))
+    std::shared_ptr<unsigned> pending;
+    Fence(uint64_t n, std::shared_ptr<unsigned> count) : done(std::make_shared<uint64_t>(n)), pending(std::move(count))
     {
     }
     void Signal(uint64_t n) override
     {
+        ++*pending;
         Get().device.GetQueue().OnSubmittedWorkDone(wgpu::CallbackMode::AllowProcessEvents,
-                                                    [value = done, n](wgpu::QueueWorkDoneStatus s, wgpu::StringView m) {
+                                                    [value = done, count = pending, n, epoch = Get().generation.load()](wgpu::QueueWorkDoneStatus s, wgpu::StringView m) {
+                                                        --*count;
+                                                        if (epoch != Get().generation) return;
                                                         if (s == wgpu::QueueWorkDoneStatus::Success)
                                                             *value = std::max(n, *value);
                                                         else
@@ -44,10 +48,20 @@ struct Fence final : IFence
 
 struct Swapchain final : ISwapchain
 {
+    BindGroups &groups;
+    RenderTargetHandle backbuffer;
+    std::shared_ptr<unsigned> pending;
+    Swapchain(BindGroups &cache, RenderTargetHandle handle, std::shared_ptr<unsigned> count)
+        : groups(cache), backbuffer(handle), pending(std::move(count)) {}
     wgpu::TextureView color, depth;
     SwapchainFrameStatus status{};
     bool AcquireForFrame() override
     {
+        if (color) return true;
+        Get().instance.ProcessEvents();
+        // Yield to the browser before the orchestrator rotates its three
+        // frame slots. A synchronous fence wait cannot progress on this thread.
+        if (!CanRenderFrame()) return false;
         color = Get().Acquire();
         status.hasRenderableBackbuffer = bool(color);
         status.phase = color ? SwapchainFramePhase::Acquired : SwapchainFramePhase::Idle;
@@ -63,6 +77,8 @@ struct Swapchain final : ISwapchain
     void Resize(uint32_t w, uint32_t h) override
     {
         color = nullptr;
+        groups.Clear();
+        status = {};
         depth = nullptr;
         Get().Resize(w, h);
         status.bufferCount = 1;
@@ -84,7 +100,7 @@ struct Swapchain final : ISwapchain
     }
     RenderTargetHandle GetBackbufferRenderTarget(uint32_t) const override
     {
-        return {};
+        return color ? backbuffer : RenderTargetHandle{};
     }
     uint32_t GetWidth() const override
     {
@@ -96,7 +112,7 @@ struct Swapchain final : ISwapchain
     }
     bool CanRenderFrame() const override
     {
-        return depth && !Get().failed;
+        return depth && !Get().failed && *pending < 3;
     }
     bool NeedsRecreate() const override
     {
@@ -140,6 +156,17 @@ struct Device final : IDevice
 {
     struct Target { TextureHandle color, depth; };
     std::unordered_map<uint32_t, Target> targets;
+    std::shared_ptr<unsigned> pending = std::make_shared<unsigned>();
+    BindGroups groups;
+    wgpu::Limits limits{};
+    // Only the default, full-range view is persistent. Swapchain views are
+    // owned exclusively by Swapchain between acquire and present.
+    std::unordered_map<uint32_t, wgpu::TextureView> views;
+    wgpu::TextureView View(TextureHandle h)
+    {
+        if (auto i = views.find(h.value); i != views.end()) return i->second;
+        return views[h.value] = textures.at(h.value).CreateView();
+    }
     Swapchain *surface{};
     uint32_t draws{}, serial{};
     std::unordered_map<uint32_t, wgpu::Buffer> buffers;
@@ -149,12 +176,32 @@ struct Device final : IDevice
     std::unordered_map<uint32_t, wgpu::RenderPipeline> pipelines;
     std::vector<wgpu::Sampler> samplers;
     std::unordered_map<uint32_t, wgpu::ComputePipeline> computePipelines;
+    uint64_t epoch{};
     bool Initialize(const DeviceDesc &) override
     {
-        return Get().ready;
+        if (!Get().ready || Get().failed || Get().device.GetLimits(&limits) != wgpu::Status::Success)
+            return false;
+        epoch = Get().generation;
+        return true;
+    }
+    bool IsDeviceLost() const noexcept override
+    {
+        return epoch != Get().generation || Get().failed || Get().state == Status::Shutdown;
+    }
+    bool SupportsDrawIndirect() const noexcept override
+    {
+        return !IsDeviceLost() && Get().device.HasFeature(wgpu::FeatureName::IndirectFirstInstance);
+    }
+    bool SupportsDispatchIndirect() const noexcept override { return true; }
+    uint64_t GetMaxShaderBufferBytes() const noexcept override
+    {
+        return limits.maxStorageBufferBindingSize;
     }
     void Shutdown() override
     {
+        surface = nullptr;
+        groups.Clear();
+        views.clear();
         buffers.clear();
         mapped.clear();
         textures.clear();
@@ -163,6 +210,7 @@ struct Device final : IDevice
         pipelines.clear();
         computePipelines.clear();
         samplers.clear();
+        if (epoch && epoch == Get().generation) Get().Stop();
     }
     // WebGPU retains referenced GPU objects until work completes. No CPU work
     // or mapped storage is owned by in-flight commands.
@@ -172,7 +220,7 @@ struct Device final : IDevice
     }
     std::unique_ptr<ISwapchain> CreateSwapchain(const SwapchainDesc &d) override
     {
-        auto result = std::make_unique<Swapchain>();
+        auto result = std::make_unique<Swapchain>(groups, RenderTargetHandle(++serial), pending);
         surface = result.get();
         surface->Resize(d.width, d.height);
         return result;
@@ -196,12 +244,15 @@ struct Device final : IDevice
             b.usage |= wgpu::BufferUsage::Storage;
             break;
         }
+        if (!d.byteSize || d.byteSize > limits.maxBufferSize) return {};
+        if (HasFlag(d.usage, ResourceUsage::IndirectArgs)) b.usage |= wgpu::BufferUsage::Indirect;
         b.size = (d.byteSize + 3) & ~uint64_t(3);
         buffers[++serial] = Get().device.CreateBuffer(&b);
         return BufferHandle(serial);
     }
     void DestroyBuffer(BufferHandle h) override
     {
+        groups.Clear();
         buffers.erase(h.value);
         mapped.erase(h.value);
     }
@@ -227,6 +278,8 @@ struct Device final : IDevice
     }
     bool SupportsTextureFormat(Format f, ResourceUsage usage) const override
     {
+        if (HasFlag(usage, ResourceUsage::UnorderedAccess) && f != Format::RGBA8_UNORM && f != Format::RGBA16_FLOAT)
+            return false;
         if (IsBC(NativeFormat(f)))
             return Get().device.HasFeature(wgpu::FeatureName::TextureCompressionBC) &&
                 !HasFlag(usage,ResourceUsage::RenderTarget) && !HasFlag(usage,ResourceUsage::DepthStencil) &&
@@ -237,24 +290,30 @@ struct Device final : IDevice
     }
     TextureHandle CreateTexture(const TextureDesc &d) override
     {
-        if (d.dimension != TextureDimension::Tex2D || d.sampleCount != 1 || !SupportsTextureFormat(d.format, d.usage))
+        if (!d.width || !d.height || !d.mipLevels || d.width > limits.maxTextureDimension2D ||
+            d.height > limits.maxTextureDimension2D || d.arraySize > limits.maxTextureArrayLayers ||
+            (d.dimension != TextureDimension::Tex2D && d.dimension != TextureDimension::Tex2DArray) ||
+            d.sampleCount != 1 || !SupportsTextureFormat(d.format, d.usage))
         {
             return {};
         }
         wgpu::TextureDescriptor t{};
         const bool bc=IsBC(NativeFormat(d.format));
         if (bc && ((d.width|d.height)&3)) return {};
-        t.size = {d.width, d.height, bc ? std::max(1u,d.arraySize) : 1u};
+        t.size = {d.width, d.height, std::max(1u,d.arraySize)};
         t.mipLevelCount = d.mipLevels;
         t.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::TextureBinding;
         if (HasFlag(d.usage, ResourceUsage::RenderTarget) || HasFlag(d.usage, ResourceUsage::DepthStencil))
             t.usage |= wgpu::TextureUsage::RenderAttachment;
+        if (HasFlag(d.usage, ResourceUsage::UnorderedAccess)) t.usage |= wgpu::TextureUsage::StorageBinding;
         t.format = NativeFormat(d.format);
         textures[++serial] = Get().device.CreateTexture(&t);
         return TextureHandle(serial);
     }
     void DestroyTexture(TextureHandle h) override
     {
+        groups.Clear();
+        views.erase(h.value);
         textures.erase(h.value);
     }
     void UploadTextureData(TextureHandle h, const void *p, size_t bytes, uint32_t level, uint32_t slice) override
@@ -267,12 +326,15 @@ struct Device final : IDevice
                 Unsupported("compressed texture upload layout");
             return;
         }
+        if (level >= dst.texture.GetMipLevelCount() || slice >= dst.texture.GetDepthOrArrayLayers())
+            return Unsupported("texture mip or layer");
+        dst.origin.z = slice;
         dst.mipLevel = level;
         wgpu::Extent3D size{std::max(1u, dst.texture.GetWidth() >> level),
                             std::max(1u, dst.texture.GetHeight() >> level), 1};
         wgpu::TexelCopyBufferLayout layout{};
         layout.bytesPerRow = size.width * (dst.texture.GetFormat() == wgpu::TextureFormat::RGBA16Float ? 8 : 4);
-        if (slice || bytes < size.height * layout.bytesPerRow)
+        if (!p || bytes < size.height * layout.bytesPerRow)
             return Unsupported("texture upload layout");
         Get().device.GetQueue().WriteTexture(&dst, p, bytes, &layout, &size);
     }
@@ -340,31 +402,46 @@ struct Device final : IDevice
     PipelineHandle CreatePipeline(const PipelineDesc &d) override;
     void DestroyPipeline(PipelineHandle h) override
     {
+        groups.Clear();
         pipelines.erase(h.value);
         computePipelines.erase(h.value);
     }
     uint32_t CreateSampler(const SamplerDesc &d) override
     {
         wgpu::SamplerDescriptor sd{};
+        sd.lodMinClamp = d.minLod;
+        sd.lodMaxClamp = d.maxLod;
+        sd.mipmapFilter = d.mipFilter == FilterMode::Nearest ? wgpu::MipmapFilterMode::Nearest : wgpu::MipmapFilterMode::Linear;
         if (d.minFilter == FilterMode::Linear)
             sd.minFilter = wgpu::FilterMode::Linear;
         if (d.magFilter == FilterMode::Linear)
             sd.magFilter = wgpu::FilterMode::Linear;
-        if (d.addressU == WrapMode::Repeat)
-            sd.addressModeU = wgpu::AddressMode::Repeat;
-        if (d.addressV == WrapMode::Repeat)
-            sd.addressModeV = wgpu::AddressMode::Repeat;
+        auto address = [](WrapMode mode) {
+            if (mode == WrapMode::Repeat) return wgpu::AddressMode::Repeat;
+            if (mode == WrapMode::Mirror) return wgpu::AddressMode::MirrorRepeat;
+            return wgpu::AddressMode::ClampToEdge;
+        };
+        sd.addressModeU = address(d.addressU);
+        sd.addressModeV = address(d.addressV);
+        sd.addressModeW = address(d.addressW);
+        if (d.minFilter == FilterMode::Anisotropic || d.magFilter == FilterMode::Anisotropic)
+        {
+            sd.maxAnisotropy = uint16_t(std::clamp(d.maxAniso,1u,16u));
+            sd.minFilter = sd.magFilter = wgpu::FilterMode::Linear;
+            sd.mipmapFilter = wgpu::MipmapFilterMode::Linear;
+        }
         samplers.push_back(Get().device.CreateSampler(&sd));
         return static_cast<uint32_t>(samplers.size() - 1);
     }
     std::unique_ptr<ICommandList> CreateCommandList(QueueType) override;
     std::unique_ptr<IFence> CreateFence(uint64_t n) override
     {
-        return std::make_unique<Fence>(n);
+        return std::make_unique<Fence>(n, pending);
     }
     void BeginFrame() override
     {
         draws = 0;
+        if (surface && !IsDeviceLost()) surface->AcquireForFrame();
     }
     void EndFrame() override
     {
@@ -397,7 +474,7 @@ PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
         computePipelines[++serial] = Get().device.CreateComputePipeline(&desc);
         return PipelineHandle(serial);
     }
-    if (d.extraColorCount > kMaxExtraColorTargets || d.sampleCount != 1 || d.topology != PrimitiveTopology::TriangleList ||
+    if (d.extraColorCount > kMaxExtraColorTargets || d.extraColorCount >= limits.maxColorAttachments || d.sampleCount != 1 || d.topology != PrimitiveTopology::TriangleList ||
         d.vertexLayout.bindings.size() != 1)
     {
         Unsupported("pipeline layout");
@@ -499,15 +576,23 @@ struct Commands final : ICommandList
     wgpu::CommandBuffer commands;
     wgpu::RenderPipeline pipeline;
     wgpu::ComputePipeline compute;
-    BufferHandle storage;
-    TextureHandle texture;
-    uint32_t sampler{};
-    BufferBinding constants{};
+    std::vector<wgpu::BindGroupEntry> bindings;
+    wgpu::BindGroupEntry &Entry(uint32_t binding)
+    {
+        for (auto &entry : bindings)
+            if (entry.binding == binding) { entry = {}; entry.binding = binding; return entry; }
+        auto &entry = bindings.emplace_back();
+        entry.binding = binding;
+        return entry;
+    }
     explicit Commands(Device &d) : gpu(d)
     {
     }
     void Begin() override
     {
+        bindings.clear();
+        pipeline = nullptr;
+        compute = nullptr;
         encoder = Get().device.CreateCommandEncoder();
     }
     void End() override
@@ -516,14 +601,16 @@ struct Commands final : ICommandList
     }
     void BeginRenderPass(const RenderPassBeginInfo &i) override
     {
-        if (i.extraColorTargetCount > kMaxExtraColorTargets)
+        if (i.extraColorTargetCount > kMaxExtraColorTargets || i.extraColorTargetCount >= gpu.limits.maxColorAttachments)
             return Unsupported("attachment count");
         auto view = [&](TextureHandle h) {
-            return h ? gpu.textures.at(h.value).CreateView() : wgpu::TextureView{};
+            return h ? gpu.View(h) : wgpu::TextureView{};
         };
         std::array<wgpu::RenderPassColorAttachment, 1 + kMaxExtraColorTargets> colors{};
         auto &color = colors[0];
-        color.view = i.renderTarget ? view(gpu.GetRenderTargetColorTexture(i.renderTarget)) : gpu.surface->color;
+        const bool canvas = !i.renderTarget || (gpu.surface && i.renderTarget == gpu.surface->backbuffer);
+        if (!i.depthOnly)
+            color.view = canvas ? gpu.surface->color : view(gpu.GetRenderTargetColorTexture(i.renderTarget));
         for (uint32_t n = 0; n < i.extraColorTargetCount; ++n)
         {
             auto &extra = colors[1+n];
@@ -539,7 +626,8 @@ struct Commands final : ICommandList
         color.clearValue = {c[0], c[1], c[2], c[3]};
         wgpu::RenderPassDepthStencilAttachment depth{};
         auto z = i.depthTarget ? i.depthTarget : i.renderTarget;
-        depth.view = z ? view(gpu.GetRenderTargetDepthTexture(z)) : gpu.surface->depth;
+        depth.view = z && (!gpu.surface || z != gpu.surface->backbuffer)
+            ? view(gpu.GetRenderTargetDepthTexture(z)) : gpu.surface->depth;
         depth.depthClearValue = i.reversedZ ? 1.f - i.depthClear.depth : i.depthClear.depth;
         depth.depthLoadOp = i.clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
         depth.depthStoreOp = wgpu::StoreOp::Store;
@@ -560,10 +648,13 @@ struct Commands final : ICommandList
         {
             if (pass)
                 return Unsupported("compute pipeline inside render pass");
+            if (compute.Get() != i->second.Get()) bindings.clear();
+            pipeline = nullptr;
             compute = i->second;
             return;
         }
         compute = nullptr;
+        if (pipeline.Get() != gpu.pipelines.at(h.value).Get()) bindings.clear();
         pipeline = gpu.pipelines.at(h.value);
         pass.SetPipeline(pipeline);
     }
@@ -582,21 +673,25 @@ struct Commands final : ICommandList
     }
     void SetConstantBufferRange(uint32_t slot, BufferBinding b, ShaderStageMask) override
     {
-        if (slot)
-            return Unsupported("uniform slot");
-        constants = b;
+        if (slot >= 16 || !gpu.buffers.contains(b.buffer.value) || !b.size ||
+            !(gpu.buffers.at(b.buffer.value).GetUsage() & wgpu::BufferUsage::Uniform) ||
+            b.offset % gpu.limits.minUniformBufferOffsetAlignment || b.size > gpu.limits.maxUniformBufferBindingSize ||
+            uint64_t(b.offset) + b.size > gpu.buffers.at(b.buffer.value).GetSize())
+            return Unsupported("uniform slot or range");
+        auto &entry = Entry(slot);
+        entry.buffer = gpu.buffers.at(b.buffer.value);
+        entry.offset = b.offset;
+        entry.size = b.size;
     }
     void SetShaderResource(uint32_t slot, TextureHandle h, ShaderStageMask) override
     {
-        if (slot)
-            return Unsupported("texture slot");
-        texture = h;
+        if (slot >= 24 || !gpu.textures.contains(h.value)) return Unsupported("texture binding");
+        Entry(16 + slot).textureView = gpu.View(h);
     }
     void SetSampler(uint32_t slot, uint32_t index, ShaderStageMask) override
     {
-        if (slot)
-            return Unsupported("sampler slot");
-        sampler = index;
+        if (slot >= 8 || index >= gpu.samplers.size()) return Unsupported("sampler binding");
+        Entry(40 + slot).sampler = gpu.samplers[index];
     }
     void SetViewport(float x, float y, float w, float h, float a, float b) override
     {
@@ -608,28 +703,8 @@ struct Commands final : ICommandList
     }
     bool Bind()
     {
-        if (!pipeline || !gpu.buffers.contains(constants.buffer.value) || !gpu.textures.contains(texture.value) ||
-            sampler >= gpu.samplers.size() || constants.size < 128 || constants.offset % 256)
-        {
-            Unsupported(
-                "web_forward basic: expected camera b0 (128 bytes, 256-byte alignment), texture t0, sampler s0");
-            return false;
-        }
-        // The small forward profile uses b0, t0 and s0 at bindings 0,16,40.
-        wgpu::BindGroupEntry entries[3]{};
-        entries[0].binding = 0;
-        entries[0].buffer = gpu.buffers.at(constants.buffer.value);
-        entries[0].offset = constants.offset;
-        entries[0].size = constants.size;
-        entries[1].binding = 16;
-        entries[1].textureView = gpu.textures.at(texture.value).CreateView();
-        entries[2].binding = 40;
-        entries[2].sampler = gpu.samplers.at(sampler);
-        wgpu::BindGroupDescriptor desc{};
-        desc.layout = pipeline.GetBindGroupLayout(0);
-        desc.entryCount = 3;
-        desc.entries = entries;
-        pass.SetBindGroup(0, Get().device.CreateBindGroup(&desc));
+        if (!pipeline || !pass || gpu.IsDeviceLost()) return false;
+        if (!bindings.empty()) pass.SetBindGroup(0, gpu.groups.Find(pipeline, bindings));
         ++gpu.draws;
         return true;
     }
@@ -643,35 +718,81 @@ struct Commands final : ICommandList
         if (Bind())
             pass.DrawIndexed(n, instances, first, offset, start);
     }
+    bool ValidArguments(BufferHandle h, uint64_t offset, uint32_t count, uint32_t stride, uint32_t size)
+    {
+        auto it = gpu.buffers.find(h.value);
+        if (it == gpu.buffers.end() || !(it->second.GetUsage() & wgpu::BufferUsage::Indirect) ||
+            offset % 4 || stride % 4 || stride < size || offset > it->second.GetSize() ||
+            (count && uint64_t(count-1)*stride + size > it->second.GetSize()-offset))
+        {
+            Unsupported("indirect argument buffer or range");
+            return false;
+        }
+        return count != 0;
+    }
+    void DrawIndirect(BufferHandle h, uint64_t offset, uint32_t count, uint32_t stride) override
+    {
+        if (!gpu.SupportsDrawIndirect()) return Unsupported("indirect first instance");
+        if (!ValidArguments(h, offset, count, stride, sizeof(DrawIndirectArgs)) || !Bind()) return;
+        for (uint32_t i=0; i<count; ++i)
+            pass.DrawIndirect(gpu.buffers.at(h.value), offset + uint64_t(i)*stride);
+        gpu.draws += count-1;
+    }
+    void DrawIndexedIndirect(BufferHandle h, uint64_t offset, uint32_t count, uint32_t stride) override
+    {
+        if (!gpu.SupportsDrawIndirect()) return Unsupported("indirect first instance");
+        if (!ValidArguments(h, offset, count, stride, sizeof(DrawIndexedIndirectArgs)) || !Bind()) return;
+        for (uint32_t i=0; i<count; ++i)
+            pass.DrawIndexedIndirect(gpu.buffers.at(h.value), offset + uint64_t(i)*stride);
+        gpu.draws += count-1;
+    }
+    void DispatchIndirect(BufferHandle h, uint64_t offset) override
+    {
+        if (gpu.IsDeviceLost()) return;
+        if (pass || !compute) return Unsupported("indirect dispatch outside compute");
+        if (!ValidArguments(h, offset, 1, sizeof(DispatchIndirectArgs), sizeof(DispatchIndirectArgs))) return;
+        auto work = encoder.BeginComputePass();
+        work.SetPipeline(compute);
+        if (!bindings.empty()) work.SetBindGroup(0, gpu.groups.Find(compute, bindings));
+        work.DispatchWorkgroupsIndirect(gpu.buffers.at(h.value), offset);
+        work.End();
+    }
     void SetUnorderedAccess(uint32_t slot, BufferHandle h, ShaderStageMask stages) override
     {
-        if (slot || stages != ShaderStageMask::Compute)
-            return Unsupported("compute supports one storage buffer u0");
-        storage = h;
+        if (slot >= gpu.limits.maxStorageBuffersPerShaderStage || stages != ShaderStageMask::Compute)
+            return Unsupported("compute storage buffer slot");
+        Storage(48 + slot, h);
     }
-    void SetUnorderedAccess(uint32_t, TextureHandle, ShaderStageMask) override
+    void SetUnorderedAccess(uint32_t slot, TextureHandle h, ShaderStageMask stages) override
     {
-        Unsupported("storage texture");
+        if (slot >= gpu.limits.maxStorageTexturesPerShaderStage || stages != ShaderStageMask::Compute ||
+            !gpu.textures.contains(h.value) || gpu.textures.at(h.value).GetMipLevelCount() != 1 ||
+            !(gpu.textures.at(h.value).GetUsage() & wgpu::TextureUsage::StorageBinding))
+            return Unsupported("compute storage texture usage or mip count");
+        Entry(48 + slot).textureView = gpu.View(h);
     }
-    void SetShaderResource(uint32_t, BufferHandle, ShaderStageMask) override
+    void Storage(uint32_t binding, BufferHandle h)
     {
-        Unsupported("storage SRV");
+        if (!gpu.buffers.contains(h.value) || gpu.buffers.at(h.value).GetSize() > gpu.limits.maxStorageBufferBindingSize ||
+            !(gpu.buffers.at(h.value).GetUsage() & wgpu::BufferUsage::Storage))
+            return Unsupported("storage buffer usage or size");
+        auto &entry = Entry(binding);
+        entry.buffer = gpu.buffers.at(h.value);
+        entry.size = entry.buffer.GetSize();
+    }
+    void SetShaderResource(uint32_t slot, BufferHandle h, ShaderStageMask) override
+    {
+        if (slot >= 24) return Unsupported("storage SRV slot");
+        Storage(16 + slot, h);
     }
     void Dispatch(uint32_t x, uint32_t y, uint32_t z) override
     {
-        if (pass || !compute || !gpu.buffers.contains(storage.value))
-            return Unsupported("compute requires storage buffer u0 outside a render pass");
-        wgpu::BindGroupEntry uav{};
-        uav.binding = 48;
-        uav.buffer = gpu.buffers.at(storage.value);
-        uav.size = uav.buffer.GetSize();
-        wgpu::BindGroupDescriptor desc{};
-        desc.layout = compute.GetBindGroupLayout(0);
-        desc.entries = &uav;
-        desc.entryCount = 1;
+        if (gpu.IsDeviceLost()) return;
+        if (pass || !compute || std::max({x,y,z}) > gpu.limits.maxComputeWorkgroupsPerDimension)
+            return Unsupported("compute dispatch or dimensions");
         auto computePass = encoder.BeginComputePass();
         computePass.SetPipeline(compute);
-        computePass.SetBindGroup(0, Get().device.CreateBindGroup(&desc));
+        if (!bindings.empty()) computePass.SetBindGroup(0, gpu.groups.Find(compute, bindings));
         computePass.DispatchWorkgroups(x, y, z);
         computePass.End();
     }
@@ -696,12 +817,20 @@ struct Commands final : ICommandList
         in.mipLevel = s;
         out.texture = gpu.textures.at(dst.value);
         out.mipLevel = d;
+        if (s >= in.texture.GetMipLevelCount() || d >= out.texture.GetMipLevelCount() ||
+            in.texture.GetFormat() != out.texture.GetFormat() ||
+            in.texture.GetDepthOrArrayLayers() != out.texture.GetDepthOrArrayLayers())
+            return Unsupported("texture copy format, mip or array layers");
         wgpu::Extent3D size{std::max(1u, in.texture.GetWidth() >> s), std::max(1u, in.texture.GetHeight() >> s), 1};
+        size.depthOrArrayLayers = in.texture.GetDepthOrArrayLayers();
+        if (size.width > std::max(1u, out.texture.GetWidth() >> d) ||
+            size.height > std::max(1u, out.texture.GetHeight() >> d))
+            return Unsupported("texture copy extent");
         encoder.CopyTextureToTexture(&in, &out, &size);
     }
     void Submit(QueueType) override
     {
-        Get().device.GetQueue().Submit(1, &commands);
+        if (!gpu.IsDeviceLost()) Get().device.GetQueue().Submit(1, &commands);
         commands = nullptr;
     }
 };
@@ -716,7 +845,7 @@ static bool MapResult(wgpu::CommandEncoder encoder, wgpu::Buffer staging,
 bool ReadTexture32Async(IDevice &device, TextureHandle h, std::function<void(std::span<const uint32_t>)> consume)
 {
     auto *gpu = dynamic_cast<Device *>(&device);
-    if (!gpu || !gpu->textures.contains(h.value) || !consume) return false;
+    if (!gpu || gpu->IsDeviceLost() || !gpu->textures.contains(h.value) || !consume) return false;
     auto &src = gpu->textures.at(h.value);
     if (src.GetWidth() % 64 || src.GetFormat() == wgpu::TextureFormat::RGBA16Float) return false;
     wgpu::Extent3D size{src.GetWidth(),src.GetHeight(),1};
@@ -737,7 +866,7 @@ bool ReadTexture32Async(IDevice &device, TextureHandle h, std::function<void(std
 bool ReadBufferAsync(IDevice &device, BufferHandle h, std::function<void(std::span<const uint32_t>)> consume)
 {
     auto *gpu = dynamic_cast<Device *>(&device);
-    if (!gpu || !gpu->buffers.contains(h.value) || !consume)
+    if (!gpu || gpu->IsDeviceLost() || !gpu->buffers.contains(h.value) || !consume)
         return false;
     auto &src = gpu->buffers.at(h.value);
     wgpu::BufferDescriptor d{};
@@ -754,7 +883,8 @@ static bool MapResult(wgpu::CommandEncoder encoder, wgpu::Buffer staging,
     auto buffer = encoder.Finish();
     Get().device.GetQueue().Submit(1, &buffer);
     staging.MapAsync(wgpu::MapMode::Read, 0, staging.GetSize(), wgpu::CallbackMode::AllowProcessEvents,
-                     [staging, consume = std::move(consume)](wgpu::MapAsyncStatus status, wgpu::StringView reason) {
+                     [epoch = Get().generation.load(), staging, consume = std::move(consume)](wgpu::MapAsyncStatus status, wgpu::StringView reason) {
+                         if (epoch != Get().generation || Get().failed) return;
                          if (status != wgpu::MapAsyncStatus::Success)
                          {
                              Get().Error("Map readback", reason);
@@ -770,7 +900,23 @@ static bool MapResult(wgpu::CommandEncoder encoder, wgpu::Buffer staging,
 wgpu::TextureView NativeView(IDevice &device, TextureHandle texture)
 {
     auto &gpu = static_cast<Device &>(device);
-    return texture ? gpu.textures.at(texture.value).CreateView() : gpu.surface->color;
+    return texture ? gpu.View(texture) : gpu.surface->color;
+}
+
+wgpu::CommandEncoder &NativeEncoder(ICommandList &cmd) { return static_cast<Commands &>(cmd).encoder; }
+BindGroups &DeviceGroups(IDevice &dev) { return static_cast<Device &>(dev).groups; }
+
+TextureHandle RegisterView(IDevice &dev, const wgpu::TextureView &view)
+{
+    auto &gpu = static_cast<Device &>(dev);
+    gpu.views[++gpu.serial] = view;
+    return TextureHandle(gpu.serial);
+}
+BufferHandle RegisterBuffer(IDevice &dev, const wgpu::Buffer &buffer)
+{
+    auto &gpu = static_cast<Device &>(dev);
+    gpu.buffers[++gpu.serial] = buffer;
+    return BufferHandle(gpu.serial);
 }
 
 static DeviceFactory::Registrar registration{DeviceFactory::BackendType::WebGPU,
