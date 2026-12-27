@@ -83,3 +83,25 @@ Hover a material or animation controller canvas and press Home to frame the node
 Middle drag pans, the wheel zooms around the pointer and Alt disables snapping.
 In Material- und Controller-Graphen richtet Pos1 die Ansicht auf die Knoten aus.
 Mittlere Maustaste verschiebt, Mausrad zoomt, Alt deaktiviert das Einrasten.
+
+## Scene exchange / Szenenaustausch
+
+1. Both editors open copies of the same saved scene with matching entity GUIDs.
+   Under Scene → Scene exchange, enter the absolute path of an existing shared folder.
+2. Capture the baseline before editing. Export changes creates a new .kpatch file.
+3. On the other machine list patches, select a file and review the field changes.
+   Apply is one undo step. Save the scene normally. Capture a new baseline for the next round.
+
+Independent fields merge. Changed target fields, duplicate GUIDs or missing objects block
+the import. This is asynchronous exchange for existing objects, limited to name, transform,
+active/visible flags, light color/range/intensity/shadows, camera FOV and clear color.
+No scripts, structural changes, resources or accounts are transferred. Maximum file size 4 MiB.
+
+Beide bearbeiten Kopien derselben gespeicherten Szene mit gleichen GUIDs. Unter Szene →
+Szenenaustausch den absoluten Pfad eines bestehenden gemeinsamen Ordners eintragen.
+Vor der Bearbeitung Stand merken, danach Änderungen exportieren. Die andere Seite wählt
+Dateien anzeigen und prüft die Vorschau. Übernehmen ist ein Undo-Schritt. Normal speichern
+und für die nächste Runde einen neuen Stand merken. Konflikte sperren den Import.
+Der asynchrone Austausch umfasst Namen, Transform, Aktivität, Sichtbarkeit, Lichtfarbe,
+Reichweite, Intensität, Schatten, Kamera-Blickwinkel und Hintergrundfarbe bestehender
+Objekte. Struktur, Dateien und Skripte bleiben lokal. Höchstgröße 4 MiB.

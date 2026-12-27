@@ -7,6 +7,7 @@
 
 
 #include "addons/editor/EditorGraphCanvas.hpp"
+#include "addons/editor/EditorExchange.hpp"
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorPreferences.hpp"
@@ -1353,6 +1354,43 @@ static void TestInspectorMultiEditCopiesChangedFields(test::TestContext& ctx)
     SetMultiSelection(editor, range, third);
     CHECK_EQ(ctx, state.selectedEntity, third);
     CHECK(ctx, state.multiSelection.size() == 3u && state.multiSelection[0] == third);
+}
+
+static void TestSceneExchange(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    editor.currentEditorSceneName = "Room";
+    auto id = CreateEmptyEntity(editor, "Desk");
+    world.SetComponent(id, GuidComponent{"shared-desk"});
+    auto base = exchange::Capture(editor);
+    world.Get<NameComponent>(id)->name = "Oak";
+    world.Get<TransformComponent>(id)->localPosition.x += 3.f;
+    auto patch = exchange::Export(base, exchange::Capture(editor));
+    CHECK(ctx, !patch.empty());
+    world.Get<NameComponent>(id)->name = "Desk";
+    world.Get<TransformComponent>(id)->localPosition.x -= 3.f;
+    world.Get<TransformComponent>(id)->localScale.y = 2.f;
+    ClearEditorHistory(state);
+    std::vector<exchange::Change> preview;
+    CHECK(ctx, exchange::Preview(exchange::Capture(editor), patch, preview));
+    CHECK_EQ(ctx, preview.size(), 2u);
+    world.Get<NameComponent>(id)->name = "Cherry";
+    CHECK(ctx, !exchange::Apply(editor, patch, preview));
+    world.Get<NameComponent>(id)->name = "Desk";
+    CHECK(ctx, exchange::Apply(editor, patch, preview));
+    CHECK_EQ(ctx, world.Get<NameComponent>(id)->name, std::string("Oak"));
+    CHECK_EQ(ctx, world.Get<TransformComponent>(id)->localScale.y, 2.f);
+    CHECK(ctx, UndoEditorHistory(editor) && !CanUndoEditorHistory(state));
+    CHECK_EQ(ctx, world.Get<NameComponent>(id)->name, std::string("Desk"));
+    CHECK(ctx, RedoEditorHistory(editor));
+    CHECK(ctx, exchange::Preview(exchange::Capture(editor), patch, preview) && preview.empty());
+    editor.currentEditorSceneName = "Other";
+    CHECK(ctx, !exchange::Preview(exchange::Capture(editor), patch, preview));
 }
 
 static void TestSharedNodeFraming(test::TestContext& ctx)
@@ -7791,6 +7829,7 @@ int RunEditorCommandTests()
     suite.Add("Component add and field edit undoable", TestComponentAddAndFieldEditAreUndoable);
     suite.Add("Component undo keeps a large scene intact", TestComponentHistoryPreservesOtherEntities);
     suite.Add("Mixed structural history restores subtree IDs, hierarchy and references", TestStructureHistoryRestoresSubtreeAndReferences);
+    suite.Add("Scene exchange merges independent fields and rejects stale previews", TestSceneExchange);
     suite.Add("Material and controller nodes fit around their common center", TestSharedNodeFraming);
     suite.Add("Static viewport settles and invalidates on change", TestEditorRenderSchedule);
     suite.Add("Prefab spawn and reset replay without replacing surviving entities", TestPrefabStructureHistory);

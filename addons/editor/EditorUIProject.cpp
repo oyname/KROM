@@ -3,6 +3,7 @@
 // Projekt- und Szenen-Verwaltung: Startbildschirm, Dialoge, Menueleiste,
 // Projekt-Einstellungen, Szenen-Manager, Prefab speichern/spawnen.
 // =============================================================================
+#include "EditorExchange.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include <utility>
 #include "addons/editor/EditorCard.hpp"
@@ -3422,6 +3423,8 @@ void RunEditorHistoryShortcuts(EditorFrameContext& ctx)
 
 void DrawFileMenuBar(EditorFrameContext& ctx)
 {
+    static bool exchangeOpen = false;
+    exchange::Draw(ctx, exchangeOpen);
     bool requestExport = false;
     bool requestWebPreview = false;
     bool requestWebExport = false;
@@ -3571,6 +3574,7 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
 
         if (ImGui::BeginMenu(LocalizedLabel("menu.scene").c_str()))
         {
+            ImGui::MenuItem(Translate("exchange.title"), nullptr, &exchangeOpen, !ctx.playActive && !IsInPrefabMode(ctx.state));
             if (ImGui::BeginMenu(LocalizedLabel("menu.switch_scene", ICON_LC_REFRESH_CW "  ").c_str()))
             {
                 for (const auto& name : ctx.availableEditorScenes)
