@@ -615,11 +615,11 @@ bool ReplayReferences(EditorFrameContext& ctx, const ReferenceReport& report, bo
             return false;
         }
     }
-    bool materials = false;
+    Paths materials;
     for (auto it = report.changes.begin(); it != report.changes.end(); ++it)
     {
         const auto& [path, pair] = *it;
-        materials |= path.ends_with(".mat");
+        if (path.ends_with(".mat")) materials.insert(path);
         if (WriteTextFileAtomically(root / PathFromUtf8(path), forward ? pair.second : pair.first)) continue;
         ctx.lastFileMessage = Translate("refs.conflict") + path;
         while (it != report.changes.begin())
@@ -633,9 +633,9 @@ bool ReplayReferences(EditorFrameContext& ctx, const ReferenceReport& report, bo
     if (expected)
     {
         ctx.state.selectedMaterialAssetData = *(forward ? report.after : report.before);
-        materials = true;
+        materials.insert(report.openMaterial);
     }
-    if (materials) RefreshMaterialFiles(ctx, report.changes.contains(ctx.state.selectedMaterialAssetPath));
+    if (!materials.empty()) RefreshMaterialFiles(ctx, materials);
     return true;
 }
 
@@ -792,8 +792,16 @@ bool ReplaceReferences(EditorFrameContext& ctx, const ReferenceReport& preview)
     {
         ctx.state.environmentTexturePath = to;
         AddEditorTransactionOperation(ctx, {
-            [from](EditorFrameContext& c) { c.state.environmentTexturePath = from; return true; },
-            [to](EditorFrameContext& c) { c.state.environmentTexturePath = to; return true; }});
+            [from, to](EditorFrameContext& c) {
+                if (c.state.environmentTexturePath != to) return false;
+                c.state.environmentTexturePath = from;
+                return true;
+            },
+            [from, to](EditorFrameContext& c) {
+                if (c.state.environmentTexturePath != from) return false;
+                c.state.environmentTexturePath = to;
+                return true;
+            }});
     }
     RewriteEditorComponents(ctx, "refs.replace", [&](const std::string& json) {
         return RelocateJsonAssetReferences(json, {from, to, false});

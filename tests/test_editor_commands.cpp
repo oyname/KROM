@@ -1175,6 +1175,18 @@ static void TestPrefabStructureHistory(test::TestContext& ctx)
         CHECK(ctx, row != preview.fields.end());
         if (row != preview.fields.end())
         {
+            auto concurrent = prefab;
+            concurrent.records[1].name = "Concurrent";
+            CHECK(ctx, SavePrefabToFile(concurrent, path));
+            CHECK(ctx, !EditOverrides(editor, root, preview, -1, true));
+            OverridePreview stale;
+            CHECK(ctx, InspectOverrides(editor, root, stale));
+            CHECK(ctx, std::any_of(stale.fields.begin(), stale.fields.end(), [&](const auto& field) {
+                return field.entity == child && field.path == "/name" && field.conflict;
+            }));
+            CHECK(ctx, !EditOverrides(editor, root, stale, -1, false));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Edited"));
+            CHECK(ctx, SavePrefabToFile(prefab, path));
             CHECK(ctx, EditOverrides(editor, root, preview, int(row - preview.fields.begin()), true));
             CHECK(ctx, ReadWholeFile(path).find("Edited") != std::string::npos);
             CHECK(ctx, UndoEditorHistory(editor));
@@ -2019,6 +2031,7 @@ static void TestAssetFileHistory(test::TestContext& ctx)
     write("Prefabs/Teil.prefab", prefab);
 
     auto meta = CreateEditorCommandsRegistry();
+    RegisterMeshRendererComponents(meta);
     RegisterAudioComponents(meta);
     World world(meta);
     MaterialSystem materials;
@@ -2069,11 +2082,28 @@ static void TestAssetFileHistory(test::TestContext& ctx)
     state.selectedMaterialAssetLoaded = state.selectedMaterialAssetDirty = true;
     state.selectedMaterialAssetData.normalTexture.path = "Textures/old mask.png";
     state.selectedMaterialAssetData.roughnessFactor = 0.37f;
+    const auto unbound = world.CreateEntity();
+    world.Add<MeshComponent>(unbound, MeshComponent{});
+    state.environmentTexturePath = "Textures/old mask.png";
     auto replace = InspectReferences(editor, at("Textures/old mask.png"), "Textures/new mask.png");
     CHECK(ctx, ReplaceReferences(editor, replace));
+    CHECK(ctx, !world.Has<MaterialComponent>(unbound));
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/new mask.png"));
+    state.environmentTexturePath = "Textures/other.png";
+    CHECK(ctx, !UndoEditorHistory(editor));
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/other.png"));
+    state.environmentTexturePath = "Textures/new mask.png";
+    const auto replacedBytes = read("Materials/Live.mat");
+    write("Materials/Live.mat", replacedBytes + "# other editor");
+    CHECK(ctx, !UndoEditorHistory(editor));
+    CHECK_EQ(ctx, read("Materials/Live.mat"), replacedBytes + "# other editor");
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/new mask.png"));
+    write("Materials/Live.mat", replacedBytes);
     CHECK(ctx, !has(read("Materials/Live.mat"), "old mask"));
     CHECK_EQ(ctx, state.selectedMaterialAssetData.normalTexture.path, std::string("Textures/new mask.png"));
     CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/old mask.png"));
+    state.environmentTexturePath.clear();
     CHECK_EQ(ctx, read("Materials/Live.mat"), originalMaterial);
     CHECK(ctx, state.selectedMaterialAssetDirty && state.selectedMaterialAssetData.roughnessFactor == 0.37f);
     CHECK_EQ(ctx, state.selectedMaterialAssetData.normalTexture.path, std::string("Textures/old mask.png"));

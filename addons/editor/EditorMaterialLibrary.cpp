@@ -3193,11 +3193,25 @@ bool SaveSelectedMaterialAsset(EditorFrameContext& ctx)
     return true;
 }
 
-void RefreshMaterialFiles(EditorFrameContext& ctx, bool reloadSelection)
+void RefreshMaterialFiles(EditorFrameContext& ctx, const std::set<std::string>& paths)
 {
-    if (reloadSelection && !ctx.state.selectedMaterialAssetDirty)
+    if (paths.contains(ctx.state.selectedMaterialAssetPath) && !ctx.state.selectedMaterialAssetDirty)
         ReloadSelectedMaterialAsset(ctx);
-    ResolveMaterialAssetBindings(ctx);
+    if (!ctx.assetPipeline) return;
+    const auto& world = std::as_const(ctx.world);
+    const auto affected = [&](const std::string& path) {
+        return !path.empty() && (paths.contains(path) ||
+            paths.contains(NormalizeMaterialAssetPath(ctx, PathFromUtf8(path))));
+    };
+    world.ForEachAlive([&](EntityID id) {
+        const auto* material = world.Get<MaterialComponent>(id);
+        if (!material || !world.Get<MeshComponent>(id)) return;
+        if (affected(material->materialAssetPath))
+            ApplyMaterialAssetToMeshEntity(ctx, id, NormalizeMaterialAssetPath(ctx, PathFromUtf8(material->materialAssetPath)));
+        for (const auto& slot : material->slotOverrides)
+            if (affected(slot.materialAssetPath))
+                ApplyMaterialAssetToMeshEntity(ctx, id, NormalizeMaterialAssetPath(ctx, PathFromUtf8(slot.materialAssetPath)), &slot.submeshIndex);
+    });
 }
 
 void SelectMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& path)
@@ -3717,7 +3731,8 @@ void ClearSharedMaterialBindings()
 
 namespace engine::renderer::addons::editor {
 
-void RefreshMaterialFiles(EditorFrameContext&, bool) {}
+void RefreshMaterialFiles(EditorFrameContext&, const std::set<std::string>&) {}
+MaterialHandle PreviewMaterial(EditorFrameContext&, EntityID, const std::filesystem::path&) { return MaterialHandle::Invalid(); }
 void SelectMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void OpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void QueueOpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
