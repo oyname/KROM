@@ -109,6 +109,7 @@ struct EditorWindowPlacement
 
 struct EditorState
 {
+    ViewMaterialOverride hoverMaterial{};
     EntityID               selectedEntity              = NULL_ENTITY;
     // Referenz im Inspector angeklickt: Hierarchie oeffnen und zum Objekt scrollen.
     EntityID               hierarchyRevealEntity       = NULL_ENTITY;

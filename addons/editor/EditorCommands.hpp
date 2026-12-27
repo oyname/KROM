@@ -62,7 +62,8 @@ bool AssignModelMesh(EditorFrameContext& ctx, EntityID entity, const std::filesy
 // Gives all entities this material asset (slot materials included) in one undo
 // step and opens it in the material editor.
 bool AssignMaterialAssetToEntities(EditorFrameContext& ctx, std::span<const EntityID> entities,
-                                   const std::filesystem::path& material);
+                                   const std::filesystem::path& material,
+                                   std::optional<uint32_t> slot = std::nullopt);
 void BeginPendingSceneEdit(EditorFrameContext& ctx,
                            const std::string&  key,
                            const char*         label);

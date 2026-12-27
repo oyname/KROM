@@ -3433,12 +3433,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // ---------------------------------------------------------- material_assign
     server.AddTool({"material_assign",
         "Gives entities a material asset (.mat from asset_list), like dropping the material on them in "
-        "the editor: replaces all their materials, one undo step. Materials themselves are edited only "
+        "the editor: replaces all materials unless a zero-based submesh slot is specified, one undo step. Materials themselves are edited only "
         "in the material editor; to get a variant, the user copies the material there. Needs 'Allow "
         "Scene Changes'.",
         R"j({"type":"object","required":["path"],"properties":{)j"
         R"j("ids":{"type":"array","items":{"type":"integer"},"description":"Stable ids of the entities"},)j"
         R"j("name":{"type":"string","description":"One entity by name, used when ids is missing"},)j"
+        R"j("slot":{"type":"integer","minimum":0,"description":"Zero-based submesh index"},)j"
         R"j("path":{"type":"string","description":"Material path relative to Assets, e.g. Materials/Rot.mat"}}})j",
         [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
             if (call.state)
@@ -3480,7 +3481,18 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Fail("material not found in the project's Assets folder (a .mat file): " + relative);
                 return true;
             }
-            if (!renderer::addons::editor::AssignMaterialAssetToEntities(ctx, entities, canonical))
+            std::optional<uint32_t> slot;
+            if (const auto* arg = call.Args().Get("slot"))
+            {
+                if (!arg->IsNumber() || !(arg->numVal >= 0 && arg->numVal < UINT32_MAX) ||
+                    static_cast<uint32_t>(arg->numVal) != arg->numVal)
+                {
+                    call.Fail("slot must be a non-negative integer");
+                    return true;
+                }
+                slot = static_cast<uint32_t>(arg->numVal);
+            }
+            if (!renderer::addons::editor::AssignMaterialAssetToEntities(ctx, entities, canonical, slot))
             {
                 call.Fail("the material could not be assigned (see log_tail)");
                 return true;

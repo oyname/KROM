@@ -1844,19 +1844,32 @@ void BeginInspectorMultiEdit(EditorFrameContext& ctx, EntityID primary, std::spa
 }
 
 bool AssignMaterialAssetToEntities(EditorFrameContext& ctx, std::span<const EntityID> entities,
-                                   const std::filesystem::path& material)
+                                   const std::filesystem::path& material, std::optional<uint32_t> slot)
 {
     std::vector<EditorComponentTarget> targets;
     for (const EntityID entity : entities)
-        if (ctx.world.IsAlive(entity))
-            targets.push_back({entity, ComponentTypeID<MaterialComponent>::Get()});
+    {
+        if (!ctx.world.IsAlive(entity)) continue;
+        const auto* mesh = std::as_const(ctx.world).Get<MeshComponent>(entity);
+        if (slot)
+        {
+            const auto* asset = mesh ? ctx.registry.meshes.Get(mesh->mesh) : nullptr;
+            if (!asset || *slot >= asset->submeshes.size()) return false;
+        }
+        if (mesh) targets.push_back({entity, ComponentTypeID<MaterialComponent>::Get()});
+    }
     if (targets.empty() || material.empty())
         return false;
     bool assigned = false;
-    EditComponents(ctx, "history.assign_material", targets, [&] {
+    EditComponents(ctx, slot ? "history.assign_material_slot" : "history.assign_material", targets, [&] {
         SelectMaterialAsset(ctx, material);
         for (const auto& target : targets)
         {
+            if (slot)
+            {
+                assigned = ApplyMaterialAssetToEntitySlot(ctx, target.entity, *slot, material) || assigned;
+                continue;
+            }
             // A material dropped on an object replaces all its materials; slot
             // materials would otherwise keep covering their submeshes.
             if (auto* component = ctx.world.Get<MaterialComponent>(target.entity))

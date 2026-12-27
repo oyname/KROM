@@ -1235,6 +1235,8 @@
   "history.delete_entities": "Deleted objects",
   "history.reorder_hierarchy": "Reordered hierarchy",
   "history.unpack_prefab": "Unpacked prefab",
+  "drop.slot": "Submesh %u · Shift for whole object · Esc to cancel",
+  "drop.whole": "Whole object · Esc to cancel",
   "history.assign_material": "Assigned material",
   "history.assign_mesh": "Assigned mesh",
   "history.position": "Changed position",

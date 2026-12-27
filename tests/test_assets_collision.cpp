@@ -981,6 +981,8 @@ static void TestRaycastTrianglesUsesNonIndexedTriangleList(test::TestContext& ct
     SubMeshData sm;
     sm.positions = { 0.f,0.f,0.f, 1.f,0.f,0.f, 0.f,1.f,0.f };
     mesh->submeshes.push_back(sm);
+    for (size_t i = 2; i < sm.positions.size(); i += 3) sm.positions[i] = 0.5f;
+    mesh->submeshes.push_back(sm);
     MeshHandle mh = registry.GetOrAddMesh("nonindexed.mesh", std::move(mesh));
 
     EntityID e = scene.CreateEntity("NonIndexedTri");
@@ -995,7 +997,8 @@ static void TestRaycastTrianglesUsesNonIndexedTriangleList(test::TestContext& ct
     CHECK(ctx, mesh_renderer::MeshSceneQueries::RaycastTriangles(
         world, registry, { {0.25f,0.25f,1.f},{0.f,0.f,-1.f} }, 10.f, hit));
     CHECK_EQ(ctx, hit.entity, e);
-    CHECK(ctx, hit.distance >= 0.9f && hit.distance <= 1.1f);
+    CHECK_EQ(ctx, hit.submeshIndex, 1u);
+    CHECK(ctx, hit.distance >= 0.49f && hit.distance <= 0.51f);
 }
 
 static void TestMeshCollisionPipelinePrefersPreciseTriangleOverBoundsFalsePositive(test::TestContext& ctx)
@@ -1092,6 +1095,7 @@ static void TestMeshCollisionPipelineCanFallbackToBoundsAfterTriangleMiss(test::
     options.boundsFallbackAfterTriangleMiss = true;
     collision::RaycastHit fallbackHit{};
     CHECK(ctx, pipeline.Raycast(world, registry, ray, 200000.f, fallbackHit, options));
+    CHECK_EQ(ctx, fallbackHit.submeshIndex, UINT32_MAX);
     CHECK_EQ(ctx, fallbackHit.entity, entity);
 }
 

@@ -14,6 +14,14 @@ namespace engine::renderer {
 
 struct FrameGraphRuntimeBindings;
 
+// Temporary view-local material, applied only to the extracted draw list.
+struct ViewMaterialOverride
+{
+    EntityID entity = NULL_ENTITY;
+    uint32_t submesh = UINT32_MAX;
+    MaterialHandle material = MaterialHandle::Invalid();
+};
+
 struct RenderView
 {
     math::Mat4 view = math::Mat4::Identity();
@@ -53,6 +61,7 @@ struct RenderView
     TextureHandle sceneOutputTex;
     uint32_t sceneOutputWidth = 0u;
     uint32_t sceneOutputHeight = 0u;
+    ViewMaterialOverride materialOverride{};
     bool enableSelectionOutline = true;
     // Screen-space reflections (SSR add-on); off for captures and previews.
     bool enableScreenSpaceReflections = true;

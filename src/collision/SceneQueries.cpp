@@ -297,6 +297,7 @@ bool SceneQueries::Raycast(const Ray& ray, float maxDistance, RaycastHit& outHit
             break;
 
         bestDistance = candidate.boundsDistance;
+        outHit = {};
         outHit.entity = candidate.entity;
         outHit.distance = candidate.boundsDistance;
         outHit.position = ray.origin + ray.direction * candidate.boundsDistance;
@@ -373,6 +374,7 @@ bool SceneQueries::SweepSphere(const Sphere& sphere, const Vec3& delta, RaycastH
             continue;
 
         bestDistance = t;
+        outHit = {};
         outHit.entity = entry.entity;
         outHit.distance = t;
         outHit.position = ray.origin + ray.direction * t;

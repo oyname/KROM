@@ -1825,6 +1825,8 @@ bool ApplyMaterialAssetToMeshEntity(EditorFrameContext& ctx,
     }
 
     // Runtime-Material nur erstellen wenn Mesh und Asset-Datei verfuegbar sind.
+    // Adding a component above can move the entity to another archetype.
+    meshComp = ctx.world.Get<MeshComponent>(entity);
     assets::MeshAsset* mesh = ctx.registry.meshes.Get(meshComp->mesh);
     if (!mesh)
         return true;  // Pfad gespeichert; Material wird nach Mesh-Bindung angewandt
@@ -3416,6 +3418,19 @@ bool ApplySelectedMaterialToEntity(EditorFrameContext& ctx, EntityID entity)
     if (ctx.state.selectedMaterialAssetPath.empty())
         return false;
     return ApplyMaterialAssetToMeshEntity(ctx, entity, ctx.state.selectedMaterialAssetPath);
+}
+
+MaterialHandle PreviewMaterial(EditorFrameContext& ctx, EntityID entity, const std::filesystem::path& path)
+{
+    const auto* component = std::as_const(ctx.world).Get<MeshComponent>(entity);
+    auto* mesh = component ? ctx.registry.meshes.Get(component->mesh) : nullptr;
+    if (!mesh) return MaterialHandle::Invalid();
+    const auto key = NormalizeMaterialAssetPath(ctx, path);
+    const auto& state = ctx.state;
+    const auto* data = state.selectedMaterialAssetLoaded && state.selectedMaterialAssetDirty &&
+        NormalizeMaterialAssetPath(ctx, PathFromUtf8(state.selectedMaterialAssetPath)) == key
+        ? &state.selectedMaterialAssetData : LoadMaterialAsset(ctx, key);
+    return data ? AcquireSharedRuntimeMaterial(ctx, component->mesh, key, *mesh, *data) : MaterialHandle::Invalid();
 }
 
 bool ApplyMaterialAssetToEntity(EditorFrameContext& ctx,

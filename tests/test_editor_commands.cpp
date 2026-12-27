@@ -1327,6 +1327,18 @@ static void TestMaterialDropReplacesSlotMaterials(test::TestContext& ctx)
     world.Get<MaterialComponent>(first)->slotOverrides.push_back(slot);
 
     const EntityID targets[] = {first, second};
+    auto mesh = std::make_unique<assets::MeshAsset>();
+    mesh->submeshes.resize(2);
+    world.Get<MeshComponent>(first)->mesh = assets.GetOrAddMesh("two.mesh", std::move(mesh));
+    CHECK(ctx, !AssignMaterialAssetToEntities(editor, targets, "Materials/other.mat", 1u));
+    CHECK(ctx, !CanUndoEditorHistory(state));
+    CHECK(ctx, AssignMaterialAssetToEntities(editor, {&first, 1}, "Materials/other.mat", 1u));
+    CHECK_EQ(ctx, world.Get<MaterialComponent>(first)->slotOverrides.size(), 2u);
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, world.Get<MaterialComponent>(first)->slotOverrides.size(), 1u);
+    CHECK(ctx, RedoEditorHistory(editor));
+    CHECK(ctx, world.Get<MaterialComponent>(first)->FindSlotOverride(1u) != nullptr);
+    CHECK(ctx, UndoEditorHistory(editor));
     CHECK(ctx, AssignMaterialAssetToEntities(editor, targets, "Materials/new.mat"));
     for (const EntityID entity : targets)
     {

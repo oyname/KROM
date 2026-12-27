@@ -2562,12 +2562,8 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
     std::function<void()> deferredAction;
     const auto queueAssign = [&](int scope, const std::string& path) {
         deferredAction = [&ctx, entity, scope, path] {
-            EditComponents<MaterialComponent>(ctx, scope >= 0 ? "history.assign_material_slot" : "history.assign_material", entity, [&] {
-                if (scope >= 0)
-                    ApplyMaterialAssetToEntitySlot(ctx, entity, static_cast<uint32_t>(scope), PathFromUtf8(path));
-                else
-                    ApplyMaterialAssetToEntity(ctx, entity, PathFromUtf8(path));
-            });
+            AssignMaterialAssetToEntities(ctx, {&entity, 1}, PathFromUtf8(path),
+                scope >= 0 ? std::optional<uint32_t>(scope) : std::nullopt);
         };
     };
     const auto queueCopy = [&](int scope, const std::string& path) {
@@ -3120,9 +3116,7 @@ static void DrawMaterialSection(EditorFrameContext& ctx, EntityID entity)
     }
     else if (!row.droppedPath.empty())
     {
-        EditComponents<MaterialComponent>(ctx, "history.assign_material", entity, [&] {
-            ApplyMaterialAssetToEntity(ctx, entity, PathFromUtf8(row.droppedPath));
-        });
+        AssignMaterialAssetToEntities(ctx, {&entity, 1}, PathFromUtf8(row.droppedPath));
     }
 }
 

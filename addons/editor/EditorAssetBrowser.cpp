@@ -39,6 +39,7 @@
 #include "assets/AssetPipeline.hpp"
 #include "assets/VertexLayoutBridge.hpp"
 #include "collision/SceneQueries.hpp"
+#include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
 #include "ecs/Components.hpp"
 #include "core/Logger.hpp"
@@ -79,6 +80,7 @@ namespace detail {
 // EditorUIProject.cpp (declared with a default argument in EditorUIInternal.hpp).
 bool SaveEntityAsPrefab(EditorFrameContext& ctx, EntityID entity, const std::filesystem::path& targetDir);
 // EditorUI.cpp (see EditorUIInternal.hpp).
+bool IsScenePickEntity(const ecs::World& world, EntityID entity);
 void KeepNextWindowInMainViewport(const char* windowName);
 } // namespace detail
 
@@ -1411,6 +1413,13 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
         return;
 
     const std::string_view type(activePayload->DataType);
+    const bool material = type == "KROM_ASSET_MATERIAL" && !ctx.playActive;
+    if (material && ImGui::IsKeyPressed(ImGuiKey_Escape))
+    {
+        ImGui::ClearDragDrop();
+        ImGui::ClearActiveID();
+        return;
+    }
     const bool acceptsPrefab = type == "KROM_ASSET_PREFAB";
     const bool acceptsModel = type == "KROM_MOVE_FILE";
     std::vector<std::string> extensionPayloads;
@@ -1418,7 +1427,7 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
         extension->AppendViewportDropPayloads(extensionPayloads);
     const bool acceptsExtension =
         std::find(extensionPayloads.begin(), extensionPayloads.end(), type) != extensionPayloads.end();
-    if (!acceptsPrefab && !acceptsModel && !acceptsExtension)
+    if (!material && !acceptsPrefab && !acceptsModel && !acceptsExtension)
         return;
 
     ImGuiIO& io = ImGui::GetIO();
@@ -1441,6 +1450,45 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
     detail::KeepNextWindowInMainViewport("##ViewportAssetDropTarget");
     ImGui::Begin("##ViewportAssetDropTarget", nullptr, flags);
     ImGui::InvisibleButton("##ViewportAssetDropArea", renderSize);
+
+    if (material && ImGui::BeginDragDropTarget())
+    {
+        const auto* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_MATERIAL",
+            ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
+        collision::Ray ray{};
+        if (payload && EditorScreenRay(ctx, {io.MousePos.x, io.MousePos.y}, ray.origin, ray.direction))
+        {
+            mesh_renderer::MeshCollisionPipeline picker;
+            picker.Build(ctx.world);
+            mesh_renderer::MeshCollisionRaycastOptions options{};
+            options.boundsFallbackForMissingMesh = false;
+            options.includeEntity = [&](EntityID e) {
+                return detail::IsScenePickEntity(ctx.world, e) && !IsEditorRuntimeEntity(ctx, e) &&
+                    AllHierarchyAncestors(ctx.world, e, [&](EntityID id) {
+                        const auto& world = std::as_const(ctx.world);
+                        const auto* active = world.Get<ActiveComponent>(id);
+                        const auto* visible = world.Get<VisibilityComponent>(id);
+                        const auto* mesh = world.Get<MeshComponent>(id);
+                        return (!active || active->active) && (!visible || visible->visible) && (!mesh || mesh->visible);
+                    });
+            };
+            collision::RaycastHit hit{};
+            if (picker.Raycast(ctx.world, ctx.registry, ray, EditorPickMaxDistance(ctx.state.editorCamera), hit, options)
+                && hit.submeshIndex != UINT32_MAX)
+            {
+                const auto path = ResolveAssetPayloadPath(ctx, static_cast<const char*>(payload->Data));
+                const auto slot = io.KeyShift ? std::nullopt : std::optional<uint32_t>(hit.submeshIndex);
+                if (payload->IsDelivery())
+                    AssignMaterialAssetToEntities(ctx, {&hit.entity, 1}, path, slot);
+                else
+                {
+                    ctx.state.hoverMaterial = {hit.entity, slot.value_or(UINT32_MAX), PreviewMaterial(ctx, hit.entity, path)};
+                    ImGui::SetTooltip(Translate(slot ? "drop.slot" : "drop.whole"), hit.submeshIndex);
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
 
     if (acceptsPrefab && ImGui::BeginDragDropTarget())
     {

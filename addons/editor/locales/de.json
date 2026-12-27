@@ -1235,6 +1235,8 @@
   "history.delete_entities": "Objekte gelöscht",
   "history.reorder_hierarchy": "Hierarchiereihenfolge geändert",
   "history.unpack_prefab": "Prefab entkoppelt",
+  "drop.slot": "Submesh %u · Umschalt für ganzes Objekt · Esc zum Abbrechen",
+  "drop.whole": "Ganzes Objekt · Esc zum Abbrechen",
   "history.assign_material": "Material zugewiesen",
   "history.assign_mesh": "Mesh zugewiesen",
   "history.position": "Position geändert",

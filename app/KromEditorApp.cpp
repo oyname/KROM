@@ -3667,6 +3667,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 view,
                 m_cameraOptions.ambientColor,
                 m_cameraOptions.ambientIntensity);
+            view.materialOverride = m_editorState.hoverMaterial;
+            m_editorState.hoverMaterial = {};
             view.visibilityLayerMask &= ~renderer::LAYER_EDITOR_PREVIEW_MASK;
             // Prefab mode / model view: the scene lights are gone, light the object with the
             // prefab rig (see SyncPreviewLightRigs). Lights inside the prefab still apply.

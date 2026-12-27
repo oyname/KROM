@@ -56,6 +56,7 @@ void AssignTextureToSelectedMaterial(EditorFrameContext& ctx,
 bool SaveSelectedMaterialAsset(EditorFrameContext& ctx);
 // Writes the open material only if it has unsaved changes (scene save, editor exit).
 bool SaveSelectedMaterialAssetIfChanged(EditorFrameContext& ctx);
+MaterialHandle PreviewMaterial(EditorFrameContext& ctx, EntityID entity, const std::filesystem::path& path);
 bool ApplyMaterialAssetToEntity(EditorFrameContext& ctx,
                                 EntityID entity,
                                 const std::filesystem::path& materialPath);
