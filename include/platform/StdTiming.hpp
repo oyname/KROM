@@ -6,6 +6,7 @@
 // Für produktive Loops und Beispiele geeignet.
 // =============================================================================
 #include "platform/IPlatformTiming.hpp"
+#include "platform/VisualClock.hpp"
 #include <chrono>
 
 namespace engine::platform {
@@ -24,12 +25,20 @@ public:
 
     void BeginFrame() override
     {
-        const TP now = Clock::now();
-        const double raw = std::chrono::duration<double>(now - m_last).count();
-        m_last = now;
-        m_delta = (raw > m_maxDelta) ? m_maxDelta : raw;
-        m_time = std::chrono::duration<double>(now - m_start).count();
         ++m_frame;
+        if (VisualClock::PublishCaptureFrame(m_frame))
+        {
+            m_delta = 1.0 / VisualClock::kCaptureHz;
+            m_time = static_cast<double>(m_frame) / VisualClock::kCaptureHz;
+        }
+        else
+        {
+            const TP now = Clock::now();
+            const double raw = std::chrono::duration<double>(now - m_last).count();
+            m_last = now;
+            m_delta = (raw > m_maxDelta) ? m_maxDelta : raw;
+            m_time = std::chrono::duration<double>(now - m_start).count();
+        }
 
         m_fpsAcc += m_delta;
         if (++m_fpsCnt >= 60u)

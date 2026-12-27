@@ -370,6 +370,8 @@
   "settings.scenes_build": "Scenes and Build",
   "settings.test_build": "Test Launch Profile",
   "settings.current_build": "Editor Configuration",
+  "settings.gpu_textures": "GPU texture compression (BC7/BC5, experimental)",
+  "settings.asset_packs": "Asset packages (Windows and Web)",
   "settings.export_build": "Export Profile",
   "settings.rendering": "Rendering",
   "settings.rendering_exposure_hint": "Exposure belongs to the scene (panel \"Scene\").",

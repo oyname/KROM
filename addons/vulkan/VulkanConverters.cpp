@@ -31,6 +31,8 @@ VkFormat ToVkFormat(Format format) noexcept
     case Format::R32_SINT:     return VK_FORMAT_R32_SINT;
     case Format::R11G11B10_FLOAT: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     case Format::BC5_UNORM: return VK_FORMAT_BC5_UNORM_BLOCK;
+    case Format::BC7_UNORM: return VK_FORMAT_BC7_UNORM_BLOCK;
+    case Format::BC7_UNORM_SRGB: return VK_FORMAT_BC7_SRGB_BLOCK;
     case Format::D24_UNORM_S8_UINT: return VK_FORMAT_D24_UNORM_S8_UINT;
     case Format::D32_FLOAT: return VK_FORMAT_D32_SFLOAT;
     default: return VK_FORMAT_UNDEFINED;

@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "addons/ui/UiImageLibrary.hpp"
 
 #include "assets/ImageDecoder.hpp"
@@ -21,7 +22,7 @@ uint64_t NextVersion()
 std::filesystem::file_time_type WrittenAt(const std::filesystem::path& path)
 {
     std::error_code ec;
-    const auto written = std::filesystem::last_write_time(path, ec);
+    const auto written = engine::platform::AssetTime(path, ec);
     return ec ? std::filesystem::file_time_type{} : written;
 }
 
@@ -65,7 +66,7 @@ void UiImageLibrary::Read(const std::string& assetPath, Entry& entry)
 {
     const std::filesystem::path path = PathOf(assetPath);
     entry.written = WrittenAt(path);
-    std::ifstream stream(path, std::ios::binary);
+    engine::platform::AssetInput stream(path, std::ios::binary);
     const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
     assets::DecodedImage decoded;
     if (!assets::ImageDecoder::DecodeFromMemory(bytes.data(), bytes.size(), decoded) ||

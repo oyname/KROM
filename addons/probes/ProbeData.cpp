@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "addons/probes/ProbeData.hpp"
 
 #include "core/PathUtf8.hpp"
@@ -51,14 +52,14 @@ template <typename T>
 bool WriteValue(std::FILE* f, const T& v) { return std::fwrite(&v, sizeof(T), 1u, f) == 1u; }
 
 template <typename T>
-bool ReadValue(std::FILE* f, T& v) { return std::fread(&v, sizeof(T), 1u, f) == 1u; }
+bool ReadValue(std::istream& f, T& v) { return bool(f.read(reinterpret_cast<char*>(&v), sizeof(T))); }
 
 bool WriteVec3(std::FILE* f, const math::Vec3& v)
 {
     return WriteValue(f, v.x) && WriteValue(f, v.y) && WriteValue(f, v.z);
 }
 
-bool ReadVec3(std::FILE* f, math::Vec3& v)
+bool ReadVec3(std::istream& f, math::Vec3& v)
 {
     return ReadValue(f, v.x) && ReadValue(f, v.y) && ReadValue(f, v.z);
 }
@@ -69,13 +70,13 @@ bool WriteBlob(std::FILE* f, const std::vector<uint8_t>& blob)
     return WriteValue(f, n) && (n == 0u || std::fwrite(blob.data(), 1u, blob.size(), f) == blob.size());
 }
 
-bool ReadBlob(std::FILE* f, std::vector<uint8_t>& blob, uint64_t expected)
+bool ReadBlob(std::istream& f, std::vector<uint8_t>& blob, uint64_t expected)
 {
     uint64_t n = 0u;
     if (!ReadValue(f, n) || n != expected || n > kMaxBlobBytes)
         return false;
     blob.resize(static_cast<size_t>(n));
-    return n == 0u || std::fread(blob.data(), 1u, blob.size(), f) == blob.size();
+    return n == 0u || f.read(reinterpret_cast<char*>(blob.data()), blob.size());
 }
 
 } // namespace
@@ -124,18 +125,18 @@ bool WriteProbeFile(const std::string& path, const ProbeBakedData& data, std::st
 
 bool ReadProbeFileInputHash(const std::string& path, uint64_t& outInputHash)
 {
-    FilePtr file(OpenFileUtf8(PathFromUtf8(path), "rb"));
+    platform::AssetInput file(PathFromUtf8(path), std::ios::binary);
     if (!file)
         return false;
     char magic[4]{};
     uint32_t formatVersion = 0u;
     uint32_t bakeVersion = 0u;
     uint64_t hash = 0u;
-    if (std::fread(magic, 1u, sizeof(magic), file.get()) != sizeof(magic) ||
+    if (!file.read(magic, sizeof(magic)) ||
         std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 ||
-        !ReadValue(file.get(), formatVersion) || formatVersion != kProbeFileVersion ||
-        !ReadValue(file.get(), bakeVersion) || bakeVersion != kProbeBakeVersion ||
-        !ReadValue(file.get(), hash))
+        !ReadValue(file, formatVersion) || formatVersion != kProbeFileVersion ||
+        !ReadValue(file, bakeVersion) || bakeVersion != kProbeBakeVersion ||
+        !ReadValue(file, hash))
         return false;
     outInputHash = hash;
     return true;
@@ -143,18 +144,18 @@ bool ReadProbeFileInputHash(const std::string& path, uint64_t& outInputHash)
 
 bool ReadProbeFile(const std::string& path, ProbeBakedData& outData, std::string* outError)
 {
-    FilePtr file(OpenFileUtf8(PathFromUtf8(path), "rb"));
+    platform::AssetInput file(PathFromUtf8(path), std::ios::binary);
     if (!file)
     {
         SetError(outError, "file not found");
         return false;
     }
-    std::FILE* f = file.get();
+    auto& f = file;
 
     char magic[4]{};
     uint32_t formatVersion = 0u;
     uint32_t bakeVersion = 0u;
-    if (std::fread(magic, 1u, sizeof(magic), f) != sizeof(magic) ||
+    if (!f.read(magic, sizeof(magic)) ||
         std::memcmp(magic, kMagic, sizeof(kMagic)) != 0)
     {
         SetError(outError, "not a .kprobe file");

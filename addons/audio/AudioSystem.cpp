@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "ecs/HierarchyState.hpp"
 #include <utility>
 #include "addons/audio/AudioSystem.hpp"
@@ -20,8 +21,17 @@
 namespace engine::audio {
 namespace {
 
+struct MemorySource
+{
+    std::vector<uint8_t> bytes;
+    ma_decoder decoder{};
+    bool initialized = false;
+    ~MemorySource() { if (initialized) ma_decoder_uninit(&decoder); }
+};
+
 struct SoundDeleter
 {
+    std::shared_ptr<MemorySource> source;
     void operator()(ma_sound* sound) const noexcept
     {
         if (sound)
@@ -75,13 +85,31 @@ struct AudioSystem::Impl
         const std::filesystem::path path = Resolve(clipPath);
         SoundPtr sound(new ma_sound{});
         const ma_uint32 flags = MA_SOUND_FLAG_DECODE;
+        ma_result result = MA_INVALID_FILE;
+        if (platform::IsPackedPath(path))
+        {
+            auto source = std::make_shared<MemorySource>();
+            if (platform::ReadPacked(path, source->bytes).value_or(false))
+            {
+                result = ma_decoder_init_memory(source->bytes.data(), source->bytes.size(), nullptr, &source->decoder);
+                if (result == MA_SUCCESS)
+                {
+                    source->initialized = true;
+                    sound.get_deleter().source = source;
+                    result = ma_sound_init_from_data_source(&engine, &source->decoder, 0, nullptr, sound.get());
+                }
+            }
+        }
+        else
+        {
 #ifdef _WIN32
-        const ma_result result = ma_sound_init_from_file_w(&engine, path.wstring().c_str(), flags,
+            result = ma_sound_init_from_file_w(&engine, path.wstring().c_str(), flags,
                                                            nullptr, nullptr, sound.get());
 #else
-        const ma_result result = ma_sound_init_from_file(&engine, PathToUtf8(path).c_str(), flags,
+            result = ma_sound_init_from_file(&engine, PathToUtf8(path).c_str(), flags,
                                                          nullptr, nullptr, sound.get());
 #endif
+        }
         if (result != MA_SUCCESS)
         {
             delete sound.release();   // nie initialisiert → kein ma_sound_uninit

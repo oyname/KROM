@@ -1,6 +1,7 @@
 // =============================================================================
 // KROM Engine - addons/animation/AnimationController.cpp
 // =============================================================================
+#include "platform/AssetFile.hpp"
 #include "addons/animation/AnimationController.hpp"
 
 #include "core/AtomicTextFile.hpp"
@@ -1416,13 +1417,13 @@ std::shared_ptr<const CompiledAnimationController> AnimationControllerLibrary::G
     entry.checked = now;
     const std::filesystem::path path = m_assetRoot / PathFromUtf8(assetPath);
     std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(path, ec);
+    const auto stamp = engine::platform::AssetTime(path, ec);
     if (entry.loaded && stamp == entry.stamp)
         return entry.compiled;
     entry.stamp = ec ? std::filesystem::file_time_type{} : stamp;
     entry.loaded = true;
 
-    std::ifstream in(path, std::ios::binary);
+    engine::platform::AssetInput in(path, std::ios::binary);
     const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     AnimationControllerAsset asset;
     std::string error;

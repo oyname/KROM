@@ -6,6 +6,7 @@
 #include "addons/surface_cache/SurfaceCacheGather.hpp"
 #include "addons/surface_cache/SurfaceCachePass.hpp"
 #include "core/Debug.hpp"
+#include "platform/VisualClock.hpp"
 #include "core/PathUtf8.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
@@ -314,7 +315,7 @@ Res::View* FindView(Res& res, const sc::SurfaceCacheFrameData& frame)
 // of the view gone for longest; null while the place still needs its buffers.
 Res::View* UseView(Res& res, const sc::SurfaceCacheFrameData& frame)
 {
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = engine::platform::VisualClock::Now();
     const auto old = [&](const Res::View& v)
     { return v.view.expired() || now - v.time > std::chrono::milliseconds(500); };
     auto* view = FindView(res, frame);
@@ -370,7 +371,7 @@ void ReleaseIdleView(Res& res)
 {
     if (!res.views[1].states[0].IsValid())
         return;
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = engine::platform::VisualClock::Now();
     const uint32_t idle = res.views[1].time < res.views[0].time ? 1u : 0u;
     if (now - res.views[idle].time < kViewIdle)
         return;
@@ -433,7 +434,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     const TextureHandle depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameResources::OpaqueDepth);
     if (!depth.IsValid())
         return;
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = engine::platform::VisualClock::Now();
     RadianceCascadesConstants c = MakeConstants(res, from.camera, w, h);
     c.rayCap = rayCap;
     // After Finish (fast mode) that is one frame for the two of an update: the probes
@@ -700,7 +701,7 @@ void ExecuteTemporal(const rendergraph::RGExecContext& ec, Res& res,
         image.valid = false;   // TickRadianceCascades makes the targets; the light as it is until then
         return;
     }
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = engine::platform::VisualClock::Now();
     const float elapsed = std::chrono::duration<float>(now - image.time).count();
     const bool blend = image.valid && res.settings.smoothing > 0.0f;
     std::array<float, 4u * kLastViewVectors> last{};
@@ -959,7 +960,7 @@ void TickRadianceCascades(Res& res)
         if (res.viewsWanted >= 2u && !res.views[1].states[0].IsValid())
         {
             res.ready = CreateView(*res.device, res.views[1]);
-            res.views[1].time = std::chrono::steady_clock::now();   // not idle before its first frame
+            res.views[1].time = engine::platform::VisualClock::Now();   // not idle before its first frame
         }
         for (auto& view : res.views)
             if (view.image.width != view.image.wantedWidth || view.image.height != view.image.wantedHeight)

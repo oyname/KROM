@@ -1,4 +1,5 @@
 #include "Context.hpp"
+#include "BlockUpload.hpp"
 #include "Readback.hpp"
 #include "renderer/IDevice.hpp"
 #include <unordered_map>
@@ -123,6 +124,9 @@ static wgpu::TextureFormat NativeFormat(Format f)
 {
     switch (f)
     {
+    case Format::BC5_UNORM: return wgpu::TextureFormat::BC5RGUnorm;
+    case Format::BC7_UNORM: return wgpu::TextureFormat::BC7RGBAUnorm;
+    case Format::BC7_UNORM_SRGB: return wgpu::TextureFormat::BC7RGBAUnormSrgb;
     case Format::RGBA16_FLOAT: return wgpu::TextureFormat::RGBA16Float;
     case Format::RGBA8_UNORM: return wgpu::TextureFormat::RGBA8Unorm;
     case Format::RGBA8_UNORM_SRGB: return wgpu::TextureFormat::RGBA8UnormSrgb;
@@ -223,6 +227,10 @@ struct Device final : IDevice
     }
     bool SupportsTextureFormat(Format f, ResourceUsage usage) const override
     {
+        if (IsBC(NativeFormat(f)))
+            return Get().device.HasFeature(wgpu::FeatureName::TextureCompressionBC) &&
+                !HasFlag(usage,ResourceUsage::RenderTarget) && !HasFlag(usage,ResourceUsage::DepthStencil) &&
+                !HasFlag(usage,ResourceUsage::UnorderedAccess);
         return NativeFormat(f) != wgpu::TextureFormat::Undefined &&
                !(f == Format::D32_FLOAT && HasFlag(usage, ResourceUsage::RenderTarget)) &&
                !(f != Format::D32_FLOAT && HasFlag(usage, ResourceUsage::DepthStencil));
@@ -234,7 +242,9 @@ struct Device final : IDevice
             return {};
         }
         wgpu::TextureDescriptor t{};
-        t.size = {d.width, d.height, 1};
+        const bool bc=IsBC(NativeFormat(d.format));
+        if (bc && ((d.width|d.height)&3)) return {};
+        t.size = {d.width, d.height, bc ? std::max(1u,d.arraySize) : 1u};
         t.mipLevelCount = d.mipLevels;
         t.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::TextureBinding;
         if (HasFlag(d.usage, ResourceUsage::RenderTarget) || HasFlag(d.usage, ResourceUsage::DepthStencil))
@@ -251,6 +261,12 @@ struct Device final : IDevice
     {
         wgpu::TexelCopyTextureInfo dst{};
         dst.texture = textures.at(h.value);
+        if (IsBC(dst.texture.GetFormat()))
+        {
+            if (level>=dst.texture.GetMipLevelCount() || !WriteBC(dst.texture,level,slice,p,bytes))
+                Unsupported("compressed texture upload layout");
+            return;
+        }
         dst.mipLevel = level;
         wgpu::Extent3D size{std::max(1u, dst.texture.GetWidth() >> level),
                             std::max(1u, dst.texture.GetHeight() >> level), 1};

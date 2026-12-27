@@ -1,6 +1,7 @@
 // =============================================================================
 // KROM Engine - addons/sprite2d/SpriteView.cpp
 // =============================================================================
+#include "platform/AssetFile.hpp"
 #include "addons/sprite2d/SpriteView.hpp"
 
 #include "assets/AssetPipeline.hpp"
@@ -37,14 +38,9 @@ namespace {
 
 std::optional<std::string> ReadTextFile(const std::filesystem::path& path)
 {
-    std::FILE* file = OpenFileUtf8(path, "rb");
-    if (!file)
-        return std::nullopt;
-    std::string text;
-    char buffer[4096];
-    for (size_t read; (read = std::fread(buffer, 1u, sizeof(buffer), file)) > 0u;)
-        text.append(buffer, read);
-    std::fclose(file);
+    platform::AssetInput file(path, std::ios::binary);
+    if (!file) return std::nullopt;
+    std::string text(std::istreambuf_iterator<char>(file), {});
     return text;
 }
 
@@ -182,7 +178,7 @@ bool SpriteView::Submit(const ecs::World& world, const renderer::RenderView& vie
 {
     SpriteBuildOptions options;
     options.snapUnit = snapUnit;
-    options.time = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_start).count();
+    options.time = std::chrono::duration<float>(engine::platform::VisualClock::Now() - m_start).count();
     BuildSpriteDrawList(world, Layers(), [this](const std::string& path) { return Picture(path); }, options, m_list);
     if (m_list.vertices.empty() || !device)
         return false;

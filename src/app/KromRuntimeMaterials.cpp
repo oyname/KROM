@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "KromRuntimeMaterials.hpp"
 
 #include "addons/lit/LitMaterial.hpp"
@@ -93,15 +94,15 @@ std::string ResolveEngineAssetPath(const RuntimeMaterialContext& ctx, const char
         return {};
 
     const std::filesystem::path requested = PathFromUtf8(path);
-    if (requested.is_absolute() && std::filesystem::exists(requested))
+    if (requested.is_absolute() && engine::platform::AssetExists(requested))
         return PathToUtf8(requested);
 
     // 1. Projekt-Assets (Custom-Shader des Users)
-    if (!ctx.assetRoot.empty() && std::filesystem::exists(ctx.assetRoot / requested))
+    if (!ctx.assetRoot.empty() && engine::platform::AssetExists(ctx.assetRoot / requested))
         return PathToUtf8(std::filesystem::absolute(ctx.assetRoot / requested));
 
     // 2. Engine-Assets (builtin Shader neben der EXE / im CWD)
-    if (!ctx.engineAssetRoot.empty() && std::filesystem::exists(ctx.engineAssetRoot / requested))
+    if (!ctx.engineAssetRoot.empty() && engine::platform::AssetExists(ctx.engineAssetRoot / requested))
         return PathToUtf8(std::filesystem::absolute(ctx.engineAssetRoot / requested));
 
     return path;
@@ -867,7 +868,7 @@ static const engine::assets::ImportedAssetBundle* GetImportedBundle(const Runtim
     if (!resolved.is_absolute() && !ctx.assetPipeline->GetAssetRoot().empty())
         resolved = ctx.assetPipeline->GetAssetRoot() / resolved;
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(resolved, ec))
+    if (!engine::platform::IsAssetFile(resolved, ec))
         imported.error = "model file not found: '" + PathToGenericUtf8(resolved) + "'";
     else
     {

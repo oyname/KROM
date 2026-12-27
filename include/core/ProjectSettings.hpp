@@ -112,6 +112,8 @@ struct ProjectSettings
     // VSync / Smooth VSync / Unlimited of the exported game.
     platform::PresentMode presentMode = platform::PresentMode::Unlimited;
     int testBuild = 0;   // Editor configuration, Debug, RelWithDebInfo, Release
+    bool assetPacks = false;
+    bool gpuTextures = false;
     int exportBuild = 0; // Release, RelWithDebInfo
     // Size of the canvas UI layouts are designed on, in units (not pixels).
     int uiReferenceWidth = 1920;
@@ -402,6 +404,10 @@ inline ProjectSettings ReadProjectSettings(const serialization::JsonValue& root)
         result.presentMode = static_cast<platform::PresentMode>(
             ProjectSettingInt(*settings, "presentMode", static_cast<int>(result.presentMode), 0, platform::kPresentModeCount - 1));
     result.testBuild = ProjectSettingInt(*settings, "testBuild", 0, 0, 3);
+    if (const auto* packs = settings->Get("assetPacks"); packs && packs->IsBool())
+        result.assetPacks = packs->AsBool();
+    if (const auto* gpu = settings->Get("gpuTextures"); gpu && gpu->IsBool())
+        result.gpuTextures = gpu->AsBool();
     result.exportBuild = ProjectSettingInt(*settings, "exportBuild", 0, 0, 1);
     result.uiReferenceWidth = ProjectSettingInt(*settings, "uiReferenceWidth", result.uiReferenceWidth, 320, 16384);
     result.uiReferenceHeight = ProjectSettingInt(*settings, "uiReferenceHeight", result.uiReferenceHeight, 200, 16384);
@@ -458,6 +464,8 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteBool("vsync", platform::IsVSync(settings.presentMode));   // for older editors
     out.WriteInt("testBuild", settings.testBuild);
     out.WriteInt("exportBuild", settings.exportBuild);
+    out.WriteBool("assetPacks", settings.assetPacks);
+    out.WriteBool("gpuTextures", settings.gpuTextures);
     out.WriteInt("uiReferenceWidth", settings.uiReferenceWidth);
     out.WriteInt("uiReferenceHeight", settings.uiReferenceHeight);
     out.WriteVec3("gravity", settings.gravity);

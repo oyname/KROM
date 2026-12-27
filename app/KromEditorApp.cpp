@@ -2649,6 +2649,11 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             if (!bindings.ok) { ReportScriptBuildError(bindings.message); return false; }
             const auto project = m_projectRoot;
             engine::app::build::ProcessCommand command{python, {"-u", PathToUtf8(script), PathToUtf8(project), "--bindings-refreshed"}, root};
+            command.arguments.push_back(m_editorFrameCtx->projectSettings.assetPacks ? "--asset-packs" : "--no-asset-packs");
+            command.arguments.push_back(m_editorFrameCtx->projectSettings.gpuTextures ? "--gpu-textures" : "--no-gpu-textures");
+            if (m_editorFrameCtx->projectSettings.gpuTextures)
+                command.arguments.insert(command.arguments.end(), {"--texture-encoder",
+                    PathToUtf8(GetEnginePaths().engineBuildDir / "bin/krom_texture_encoder.exe")});
             if (m_editorFrameCtx->webQuality)
                 command.arguments.insert(command.arguments.end(), {"--quality", "--effects", std::to_string(m_editorFrameCtx->webEffects)});
             if (preview)
@@ -8421,12 +8426,18 @@ bool KromEditorApp::ExportProjectBuild(std::function<void(bool ok)> onFinished)
             return;
         }
         if (GetEnginePaths().sdk) plan.buildDir = m_lastRuntimeBuildDir;
-        if (!FinishProjectExport(plan))
-        {
+        auto finish = [this, plan](bool packed) {
             std::error_code ec;
+            if (packed && !plan.packCommand.executable.empty())
+                std::filesystem::remove_all(plan.stagingDir / ".inputs", ec);
+            if (packed && !ec && FinishProjectExport(plan)) return;
             std::filesystem::remove_all(plan.stagingDir, ec);
             ReportExportFinished(false);
-        }
+        };
+        if (plan.packCommand.executable.empty())
+            finish(true);
+        else if (!StartBuildJob("KROM PAK", {plan.packCommand}, finish, Translate("settings.asset_packs")))
+            finish(false);
     }, {}, profile);
     if (!started)
     {
@@ -8440,7 +8451,7 @@ bool KromEditorApp::ExportProjectBuild(std::function<void(bool ok)> onFinished)
 
 // First part of the export, right after the scenes were saved (main thread):
 // project assets and settings as they are at the click on Export.
-bool KromEditorApp::StageProjectExport(const ProjectExportPlan& plan)
+bool KromEditorApp::StageProjectExport(ProjectExportPlan& plan)
 {
     std::error_code ec;
     std::filesystem::remove_all(plan.stagingDir, ec);
@@ -8457,6 +8468,7 @@ bool KromEditorApp::StageProjectExport(const ProjectExportPlan& plan)
     // Exports made before the engine shaders moved to shaders/ had them in assets/; the
     // project assets stay in Content/ so both layouts never share a folder name.
     const std::string exportAssetRoot = "Content";
+    std::filesystem::path sourceFolder;
     {
         std::ifstream in(m_projectRoot / "krom-project.json", std::ios::binary);
         std::string projectJson((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -8477,6 +8489,13 @@ bool KromEditorApp::StageProjectExport(const ProjectExportPlan& plan)
         }
         std::string sourcePrefix = assets ? assets->AsString() : "Assets";
         std::replace(sourcePrefix.begin(), sourcePrefix.end(), '\\', '/');
+        sourceFolder = PathFromUtf8(sourcePrefix).lexically_normal();
+        if (sourceFolder.empty() || sourceFolder.has_root_path() || *sourceFolder.begin() == ".." ||
+            *sourceFolder.begin() == "." || *sourceFolder.begin() == "Build")
+        {
+            ReportScriptBuildError("Invalid project asset root: " + sourcePrefix);
+            return false;
+        }
         if (!sourcePrefix.empty() && sourcePrefix.back() != '/') sourcePrefix += '/';
         std::vector<std::pair<const serialization::JsonValue*, std::string>> edits;
         if (assets) edits.emplace_back(assets, "\"" + exportAssetRoot + "\"");
@@ -8509,8 +8528,60 @@ bool KromEditorApp::StageProjectExport(const ProjectExportPlan& plan)
         }
     }
 
+#ifdef _WIN32
+    const auto& exportSettings = m_editorFrameCtx ? m_editorFrameCtx->projectSettings : m_projectSettings;
+    if (exportSettings.assetPacks || exportSettings.gpuTextures)
+    {
+        const auto& paths = GetEnginePaths();
+        const auto root = paths.sdk ? paths.sdkRoot : paths.engineSourceDir;
+        const auto script = root / "tools/asset_pack.py";
+        const wchar_t* env = _wgetenv(L"PATH");
+        auto python = build::FindBuildExecutable({}, "python.exe", env ? PathToUtf8(std::filesystem::path(env)) : "");
+        if (python.empty())
+        {
+            for (const auto& entry : std::filesystem::directory_iterator(root / "out/emsdk/python", ec))
+            {
+                const auto candidate = entry.path() / "python.exe";
+                if (std::filesystem::is_regular_file(candidate, ec) && candidate > python) python = candidate;
+            }
+        }
+        if (python.empty() || !std::filesystem::is_regular_file(script, ec))
+        {
+            ReportScriptBuildError("Asset packages require Python 3.11+ and " + PathToUtf8(script));
+            return false;
+        }
+        // Snapshot inputs with the same lifetime as the loose export. Only the
+        // cancellable worker hashes, compresses and verifies the staged files.
+        const auto input = plan.stagingDir / ".inputs";
+        constexpr auto options = std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_symlinks;
+        std::filesystem::create_directories((input / sourceFolder).parent_path(), ec);
+        if (!ec) std::filesystem::copy(m_projectRoot / sourceFolder, input / sourceFolder, options, ec);
+        for (const auto* name : {"krom-project.json", "scripts", "web-assets.json", "texture-import.json"})
+        {
+            if (ec) break;
+            if (std::filesystem::exists(m_projectRoot / name, ec))
+                std::filesystem::copy(m_projectRoot / name, input / name, options, ec);
+        }
+        if (ec)
+        {
+            ReportScriptBuildError(ec.message());
+            return false;
+        }
+        plan.packCommand = {python, {"-B", "-u", "-X", "utf8", PathToUtf8(script),
+            PathToUtf8(input), "--stage", PathToUtf8(plan.stagingDir),
+            "--previous", PathToUtf8(plan.exportDir / "Content")}, root};
+        auto& args = plan.packCommand.arguments;
+        if (!exportSettings.assetPacks) args.emplace_back("--loose");
+        args.emplace_back(exportSettings.gpuTextures ? "--gpu-textures" : "--no-gpu-textures");
+        if (exportSettings.gpuTextures)
+            args.insert(args.end(), {"--texture-encoder",
+                PathToUtf8((paths.sdk ? paths.sdkRoot : paths.engineBuildDir) / "bin/krom_texture_encoder.exe")});
+        return true;
+    }
+#endif
+
     // Projekt-Assets ohne Script-Quellcode (der steckt bereits in der EXE).
-    const std::filesystem::path sourceAssets = m_projectRoot / "Assets";
+    const std::filesystem::path sourceAssets = m_projectRoot / sourceFolder;
     for (const auto& entry : std::filesystem::directory_iterator(sourceAssets, ec))
     {
         if (entry.is_directory() && entry.path().filename() == "Scripts")
@@ -8559,7 +8630,8 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
         return false;
     }
 
-    const std::filesystem::path& exportDir = plan.exportDir;
+    // Assemble and warm up inside the staging directory. Publish only after success.
+    const std::filesystem::path& exportDir = plan.stagingDir;
     std::error_code ec;
     std::filesystem::create_directories(exportDir, ec);
     if (ec)
@@ -8577,31 +8649,6 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
             m_editorFrameCtx->lastFileMessage = Translate("export.exe_copy_failed");
         return false;
     }
-
-    // Old export cleaned up so that deleted assets do not stay behind; then the
-    // staged Content/ (same drive: a rename) and krom-project.json take its place.
-    std::filesystem::remove_all(exportDir / "Content", ec);
-    std::filesystem::remove_all(exportDir / "shaders", ec);
-    std::filesystem::remove_all(exportDir / "assets", ec); // engine folder of older exports
-    ec.clear();
-    std::filesystem::rename(plan.stagingDir / "Content", exportDir / "Content", ec);
-    if (ec)
-    {
-        ec.clear();
-        std::filesystem::copy(plan.stagingDir / "Content", exportDir / "Content",
-            std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
-    }
-    if (!ec)
-        std::filesystem::copy_file(plan.stagingDir / "krom-project.json", exportDir / "krom-project.json",
-            std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec)
-    {
-        if (m_editorFrameCtx)
-            m_editorFrameCtx->lastFileMessage = Translate("export.assets_failed");
-        return false;
-    }
-    std::filesystem::remove_all(plan.stagingDir, ec);
-    ec.clear();
 
     // Engine shaders that the build copies next to the runtime EXE.
     std::filesystem::copy(exe.parent_path() / "shaders", exportDir / "shaders",
@@ -8637,8 +8684,13 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
         std::error_code copyEc;
         std::filesystem::copy_file(entry.path(), exportDir / entry.path().filename(),
             std::filesystem::copy_options::overwrite_existing, copyEc);
+        if (copyEc)
+        {
+            ReportScriptBuildError(PathToUtf8(entry.path()) + ": " + copyEc.message());
+            return false;
+        }
     }
-    ec.clear();
+    if (ec) return false;
 
     // Vulkan/DX12: ship dxc.exe with its DLLs in tools/. The warm-up below fills
     // shader-bin; a variant it missed (e.g. a material a script builds at runtime)
@@ -8707,18 +8759,35 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
     engine::app::build::ProcessCommand warmup{warmupExe,
         {PathToUtf8(exportDir / "krom-project.json"), "--warmup-shaders"}, exportDir, {}};
     const bool started = StartBuildJob(Translate("export.warmup_target"), {std::move(warmup)},
-        [this, exportDir, warmupExe](bool ok) {
+        [this, staging = exportDir, exportDir = plan.exportDir, warmupExe](bool ok) {
             ReportShaderWarmupLog(engine::LogFilePathForExecutable(warmupExe),
                                   m_editorFrameCtx ? &m_editorFrameCtx->state : nullptr);
+            std::error_code publishError;
+            if (ok)
+            {
+                auto backup = exportDir;
+                backup += ".previous-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+                const bool existing = std::filesystem::exists(exportDir, publishError);
+                if (existing && !publishError) std::filesystem::rename(exportDir, backup, publishError);
+                if (!publishError)
+                {
+                    std::filesystem::rename(staging, exportDir, publishError);
+                    if (existing && publishError)
+                    {
+                        std::error_code restoreError;
+                        std::filesystem::rename(backup, exportDir, restoreError);
+                        if (restoreError) ReportScriptBuildError(PathToUtf8(backup) + ": " + restoreError.message());
+                    }
+                }
+                ok = !publishError;
+            }
             ReportExportFinished(ok);
-            if (!m_editorFrameCtx)
-                return;
+            if (!m_editorFrameCtx) return;
             if (!ok)
             {
-                // Files are already in place, but shader-bin is only partly filled.
-                m_editorFrameCtx->lastFileMessage = m_buildJobCancelled
-                    ? Translate("export.cancelled_incomplete") + PathToUtf8(exportDir)
-                    : Translate("export.warmup_failed");
+                m_editorFrameCtx->lastFileMessage = publishError
+                    ? Translate("export.assets_failed") + std::string(" ") + publishError.message()
+                    : Translate(m_buildJobCancelled ? "export.cancelled" : "export.warmup_failed");
                 return;
             }
             m_editorFrameCtx->lastFileMessage = Translate("export.success") + PathToUtf8(exportDir);

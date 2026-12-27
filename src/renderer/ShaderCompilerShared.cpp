@@ -9,6 +9,7 @@
 // that are consumed by ShaderCompilerD3D, ShaderCompilerDXC,
 // ShaderCompilerGLSL, and ShaderCompilerSPIRV.
 // =============================================================================
+#include "platform/AssetFile.hpp"
 #include "ShaderCompilerInternal.hpp"
 #include "core/PathUtf8.hpp"
 #include "renderer/ShaderBindingModel.hpp"
@@ -511,7 +512,7 @@ bool ReadBinaryFile(const std::filesystem::path& path, std::vector<uint8_t>& out
 
 static bool ReadTextFile(const std::filesystem::path& path, std::string& outText)
 {
-    std::ifstream in(path, std::ios::binary);
+    platform::AssetInput in(path, std::ios::binary);
     if (!in)
         return false;
     outText.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -604,7 +605,7 @@ static bool ExpandSourceIncludes(const std::string& source,
         {
             const auto include = PathFromUtf8(includePath);
             std::filesystem::path resolved = NormalizePath(sourceDirectory / include);
-            if (sourceDirectory.empty() || !std::filesystem::exists(resolved))
+            if (sourceDirectory.empty() || !platform::AssetExists(resolved))
                 resolved = NormalizePath(GetEngineAssetDirectory() / include);
             const std::string marker = PortableCachePath(resolved);
             outBundle.preprocessedSource += "\n/*BEGIN_INCLUDE:" + marker + "*/\n";

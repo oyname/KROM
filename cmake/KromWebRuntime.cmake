@@ -97,20 +97,20 @@ if(TARGET engine_gltf)
         "--preload-file=${CMAKE_SOURCE_DIR}/assets/cobblestone_floor_09_diff_2k.png@/assets/cobblestone_floor_09_diff_2k.png")
 endif()
 if(KROM_WEB_PROJECT)
-    web_game(krom examples/editor_scene_runtime.cpp "--preload-file=${KROM_WEB_DATA}@/project")
+    # Only player resources belong to the executable. The exporter installs
+    # the independent file_packager loader before the Emscripten bootstrap.
+    web_game(krom examples/editor_scene_runtime.cpp)
+    target_link_options(krom PRIVATE "-sEXPORTED_RUNTIME_METHODS=FS,addRunDependency,removeRunDependency")
     target_compile_definitions(krom PRIVATE KROM_WEB_PROJECT)
-    set_property(TARGET krom APPEND PROPERTY LINK_DEPENDS "${KROM_WEB_DATA}/krom-project.json")
     krom_link_project_scripts(krom "${KROM_WEB_PROJECT}")
-    # Ninja normally trusts timestamps. Restoring an older script from a backup
-    # or switching between project copies must not silently reuse newer objects.
+    # Restoring a source with an older timestamp must still invalidate its
+    # own object. Other translation units keep their normal Ninja dependencies.
     get_target_property(_sources krom SOURCES)
-    set(_hashes "")
     foreach(_source IN LISTS _sources)
-        if(IS_ABSOLUTE "${_source}" AND EXISTS "${_source}")
-            file(SHA256 "${_source}" _hash)
-            string(APPEND _hashes "${_hash}")
+        if(IS_ABSOLUTE "${_source}" AND _source MATCHES "[.](cpp|cxx)$" AND EXISTS "${_source}")
+            file(SHA256 "${_source}" _revision)
+            set_property(SOURCE "${_source}" APPEND PROPERTY COMPILE_DEFINITIONS
+                "KROM_WEB_SOURCE_REVISION=rev_${_revision}")
         endif()
     endforeach()
-    string(SHA256 _revision "${_hashes}")
-    target_compile_definitions(krom PRIVATE "KROM_WEB_SOURCE_REVISION=rev_${_revision}")
 endif()

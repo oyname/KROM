@@ -1,4 +1,7 @@
 #include "Quality.hpp"
+#include "BlockUpload.hpp"
+#include "assets/PreparedTexture.hpp"
+#include "core/PathUtf8.hpp"
 #include "Context.hpp"
 #include "collision/SceneBvh.hpp"
 #include "renderer/IBLCacheSerializer.hpp"
@@ -937,6 +940,37 @@ struct Quality
     {
         auto key = (srgb ? "color:" : "data:")+path;
         if (textures.contains(key)) return textures.at(key);
+        if (!path.empty() && Get().device.HasFeature(wgpu::FeatureName::TextureCompressionBC))
+        {
+            namespace bc = engine::assets::prepared;
+            std::ifstream in(assets.GetAssetRoot()/PathFromUtf8(path),std::ios::binary);
+            bc::Header h{};
+            if (in.read(reinterpret_cast<char*>(&h),sizeof h) && !std::memcmp(h.magic,bc::Header{}.magic,8)
+                && (h.role==bc::Color)==srgb && !((h.width|h.height)&3))
+            {
+                in.seekg(0,std::ios::end);
+                std::vector<uint8_t> data(static_cast<size_t>(in.tellg()));
+                if (in.seekg(0).read(reinterpret_cast<char*>(data.data()),data.size()) && bc::Parse(data,h))
+                {
+                    wgpu::TextureDescriptor d{};
+                    d.format=h.role==bc::Normal ? F::BC5RGUnorm : srgb ? F::BC7RGBAUnormSrgb : F::BC7RGBAUnorm;
+                    d.size={h.width,h.height,1};
+                    d.usage=wgpu::TextureUsage::CopyDst|wgpu::TextureUsage::TextureBinding;
+                    d.mipLevelCount=h.levels;
+                    auto texture=Get().device.CreateTexture(&d);
+                    size_t offset=sizeof h;
+                    for (unsigned level=0;level<h.levels;++level)
+                        offset+=WriteBC(texture,level,0,data.data()+offset,data.size()-offset);
+                    if (offset==data.size())
+                    {
+                        textureMeans[key]={h.mean[0],h.mean[1],h.mean[2],h.mean[3]};
+                        std::printf("KROM GPU: %s BC%u, %u mips\n",path.c_str(),h.role==bc::Normal?5u:7u,h.levels);
+                        return textures[key]=texture.CreateView();
+                    }
+                }
+                EM_ASM({ if (Module['kromOriginalTextures']) Module['kromOriginalTextures']("Invalid BC mip data"); });
+            }
+        }
         sprite2d::SpriteImage image;
         if (path.empty() || !sprite2d::LoadSpriteImage(assets, registry, path, image))
         {

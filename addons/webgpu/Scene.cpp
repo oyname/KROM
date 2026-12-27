@@ -404,6 +404,7 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
     cmd->End();
     cmd->Submit();
     EM_ASM({
+        if (globalThis.kromMeasure) globalThis.kromMeasure.frame();
         if (Module.galleryStep) {
             Module.galleryHold = true;
             Module.galleryStep(Module.galleryFrame,$0);

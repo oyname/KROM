@@ -61,6 +61,11 @@ public:
     void SetJobSystem(jobs::JobSystem* jobSystem) noexcept { m_jobSystem = jobSystem; }
 
     void SetAssetRoot(const std::filesystem::path& root);
+    // An exported content tree may coexist with the editor source tree during readback tests.
+    void SetExportRoot(const std::filesystem::path& root, bool gpuTextures) {
+        m_exportRoot = root;
+        m_gpuTexturesEnabled = gpuTextures;
+    }
     [[nodiscard]] const std::filesystem::path& GetAssetRoot() const noexcept { return m_assetRoot; }
     // Pfad relativ zum Asset-Root (mit '/'), wenn er darunter liegt; sonst unveraendert.
     [[nodiscard]] std::string ToAssetRelative(const std::filesystem::path& path) const;
@@ -133,6 +138,8 @@ private:
 
     std::vector<std::unique_ptr<IAssetImporter>> m_meshImporters;
 
+    std::filesystem::path m_exportRoot;
+    bool m_gpuTexturesEnabled = false;
     std::unordered_map<TextureHandle, TextureHandle> m_gpuTextures;
     std::vector<TextureHandle>                      m_retiredGpuTextures;
     TextureLoadTimings                              m_textureLoadTimings;

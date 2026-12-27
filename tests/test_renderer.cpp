@@ -10659,7 +10659,8 @@ float4 main(float4 pixel : SV_Position) : SV_Target
 // normalMap: the single texel of t1.
 static bool RunPixelShaderOnWarp(test::TestContext& ctx, const std::string& source, math::Vec4 (&out)[16],
                                  const std::vector<float>& b1 = {}, const std::vector<float>& b2 = {},
-                                 const math::Vec4* normalMap = nullptr)
+                                 const math::Vec4* normalMap = nullptr,
+                                 DXGI_FORMAT blockFormat = DXGI_FORMAT_UNKNOWN)
 {
     using Microsoft::WRL::ComPtr;
     assets::ShaderAsset vs{}, ps{};
@@ -10719,6 +10720,37 @@ static bool RunPixelShaderOnWarp(test::TestContext& ctx, const std::string& sour
             !ok(device->CreateShaderResourceView(texture.Get(), nullptr, &view)))
             return false;
         cmd->PSSetShaderResources(1, 1, view.GetAddressOf());
+    }
+    if (blockFormat != DXGI_FORMAT_UNKNOWN)
+    {
+        // Constant BC7 blocks from krom_texture_encoder for RGB (128,64,192) and (32,160,80).
+        const uint8_t colors[2][16]={{64,32,16,4,2,131,255,127},{64,8,4,10,69,161,254,127}};
+        const uint8_t normals[2][16]={{204,204,0,0,0,0,0,0,128,128},{128,128,0,0,0,0,0,0,204,204}};
+        const auto& blocks=blockFormat==DXGI_FORMAT_BC5_UNORM ? normals : colors;
+        auto sampled=desc;
+        sampled.Width=sampled.Height=4;
+        sampled.Format=blockFormat;
+        sampled.ArraySize=2;
+        sampled.MipLevels=3;
+        sampled.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> view;
+        if (!ok(device->CreateTexture2D(&sampled,nullptr,&texture)) ||
+            !ok(device->CreateShaderResourceView(texture.Get(),nullptr,&view))) return false;
+        for (UINT layer=0;layer<2;++layer)
+            for (UINT mip=0;mip<3;++mip)
+                cmd->UpdateSubresource(texture.Get(),D3D11CalcSubresource(mip,layer,3),nullptr,
+                                       blocks[(layer+mip)&1],16,16);
+        cmd->PSSetShaderResources(1,1,view.GetAddressOf());
+        D3D11_SAMPLER_DESC sampler{};
+        sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler.MaxLOD=3;
+        sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        sampler.MaxAnisotropy=1;
+        ComPtr<ID3D11SamplerState> state;
+        if (!ok(device->CreateSamplerState(&sampler,&state))) return false;
+        cmd->PSSetSamplers(0,1,state.GetAddressOf());
     }
     desc.Width = desc.Height = 4;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
@@ -10907,6 +10939,44 @@ float4 main(float4 pixel : SV_Position) : SV_Target
 
 // lit.ps.hlsl: two-channel normal maps, and the frame derived from the screen
 // (no tangent) points along the UV axes like in the PBR shaders.
+static void TestBCMipReadbackOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    const std::string source=R"(
+Texture2DArray src : register(t1);
+SamplerState linearClamp : register(s0);
+float4 main(float4 p : SV_Position) : SV_Target {
+    return src.SampleLevel(linearClamp,float3(.5,.5,floor(p.y)%2),min(2,floor(p.x)));
+})";
+    for (auto format : {DXGI_FORMAT_BC5_UNORM,DXGI_FORMAT_BC7_UNORM,DXGI_FORMAT_BC7_UNORM_SRGB})
+    {
+        math::Vec4 out[16];
+        if (!RunPixelShaderOnWarp(ctx,source,out,{},{},nullptr,format)) return;
+        for (int layer=0;layer<2;++layer)
+            for (int mip=0;mip<3;++mip)
+            {
+                const auto& pixel=out[layer*4+mip];
+                const bool second=(layer+mip)%2!=0;
+                if (format==DXGI_FORMAT_BC5_UNORM)
+                {
+                    CHECK(ctx,std::abs(pixel.x-(second?128.f:204.f)/255.f)<.001f);
+                    CHECK(ctx,std::abs(pixel.y-(second?204.f:128.f)/255.f)<.001f);
+                }
+                else
+                {
+                    auto channel=[&](float v) {
+                        v/=255.f;
+                        return format==DXGI_FORMAT_BC7_UNORM ? v : std::pow((v+.055f)/1.055f,2.4f);
+                    };
+                    CHECK(ctx,std::abs(pixel.x-channel(second?32.f:128.f))<.012f);
+                    CHECK(ctx,std::abs(pixel.y-channel(second?160.f:64.f))<.012f);
+                    CHECK(ctx,std::abs(pixel.z-channel(second?80.f:192.f))<.012f);
+                }
+            }
+    }
+#endif
+}
+
 static void TestLitNormalMapsOnWarp(test::TestContext& ctx)
 {
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
@@ -11655,6 +11725,7 @@ int RunRendererTests()
     suite.Add("Normal graph shaders and normal blend math on WARP", TestNormalGraphShaders);
     suite.Add("GGX lobe keeps peak and energy on smooth surfaces on WARP", TestGgxLobeOnWarp);
     suite.Add("Mirrored objects keep their tangent frame on WARP", TestMirroredTangentFrameOnWarp);
+    suite.Add("BC5 and BC7 mip array sampling and readback on WARP",TestBCMipReadbackOnWarp);
     suite.Add("Lit normal maps: BC5 and derived frame on WARP", TestLitNormalMapsOnWarp);
     suite.Add("PBR shaders compile without shadows", TestShadowlessShadersCompile);
     suite.Add("Mirrored draws flip the front face", TestMirroredDrawsFlipFrontFace);

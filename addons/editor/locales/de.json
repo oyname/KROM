@@ -370,6 +370,8 @@
   "settings.scenes_build": "Szenen und Build",
   "settings.test_build": "Profil für Teststart",
   "settings.current_build": "Konfiguration des Editors",
+  "settings.gpu_textures": "GPU-Texturkompression (BC7/BC5, experimentell)",
+  "settings.asset_packs": "Asset-Pakete (Windows und Web)",
   "settings.export_build": "Profil für Export",
   "settings.rendering": "Rendering",
   "settings.rendering_exposure_hint": "Die Belichtung gehört zur Szene (Panel „Szene“).",

@@ -4,6 +4,7 @@
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
+#include "platform/AssetFile.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/ShaderCompiler.hpp"
 #include <algorithm>
@@ -401,7 +402,7 @@ private:
         {
             // An edited shader shows without restarting; the material file is unchanged then.
             std::error_code failed;
-            const auto written = std::filesystem::last_write_time(PathFromUtf8(shader->resolvedPath), failed);
+            const auto written = platform::AssetTime(PathFromUtf8(shader->resolvedPath), failed);
             const auto [entry, inserted] = m_shaderTimes.try_emplace(shader->resolvedPath, written);
             if (!failed && !inserted && entry->second != written)
             {

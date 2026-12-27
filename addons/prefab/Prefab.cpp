@@ -1,6 +1,7 @@
 // =============================================================================
 // KROM Engine - addons/prefab/Prefab.cpp
 // =============================================================================
+#include "platform/AssetFile.hpp"
 #include "Prefab.hpp"
 #include "PrefabSerialization.hpp"
 #include "addons/camera/CameraSerialization.hpp"
@@ -1639,7 +1640,7 @@ bool LoadPrefabFromFile(
     PrefabAsset& outPrefab,
     std::string* outError)
 {
-    std::ifstream in(path, std::ios::in | std::ios::binary);
+    engine::platform::AssetInput in(path, std::ios::in | std::ios::binary);
     if (!in)
     {
         SetError(outError, "Could not open prefab file for reading: " + PathToUtf8(path));

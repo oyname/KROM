@@ -180,6 +180,9 @@ target_include_directories(engine_asset_pipeline
 )
 target_link_libraries(engine_asset_pipeline PUBLIC engine_base engine_renderer_api engine_material_layer engine_shader_layer)
 target_link_libraries(engine_asset_pipeline PRIVATE engine_meshoptimizer)
+if(EMSCRIPTEN)
+    target_sources(engine_asset_pipeline PRIVATE third_party/bc/bc7decomp.cpp)
+endif()
 
 add_library(engine_renderer_runtime_layer STATIC
     src/renderer/RenderExtractionContext.cpp
@@ -252,10 +255,19 @@ add_library(engine_core STATIC
     src/platform/Window.cpp
     src/platform/DynamicModule.cpp
     src/platform/StdFilesystem.cpp
+    src/platform/AssetPackages.cpp
     # Nativer Datei-Dialog: Win32-Impl auf Windows, Stub (gibt "" zurueck) auf Linux/macOS.
     # Fuer Linux: NativeFileDialog_Stub.cpp durch eine GTK- oder zenity-Implementierung ersetzen.
     # Fuer macOS: NativeFileDialog_Stub.cpp durch eine NSOpenPanel-Implementierung (.mm) ersetzen.
     $<IF:$<BOOL:${WIN32}>,src/platform/NativeFileDialog_Win32.cpp,src/platform/NativeFileDialog_Stub.cpp>)
+
+if(WIN32)
+    enable_language(C)
+    target_sources(engine_core PRIVATE third_party/zstd/zstddeclib.c)
+    if(MSVC)
+        set_source_files_properties(third_party/zstd/zstddeclib.c PROPERTIES COMPILE_OPTIONS "/W0")
+    endif()
+endif()
 
 target_include_directories(engine_core
     PUBLIC
@@ -267,6 +279,14 @@ target_include_directories(engine_core
 )
 
 target_link_libraries(engine_core PUBLIC Threads::Threads)
+
+if(WIN32 AND KROM_BUILD_EDITOR)
+    add_executable(krom_texture_encoder tools/texture_encoder.cpp
+        third_party/bc/bc7enc.cpp third_party/bc/rgbcx.cpp)
+    target_include_directories(krom_texture_encoder PRIVATE third_party/bc)
+    target_compile_definitions(krom_texture_encoder PRIVATE RGBCX_USE_SMALLER_TABLES=1 NOMINMAX)
+    target_link_libraries(krom_texture_encoder PRIVATE engine_asset_pipeline)
+endif()
 if(KROM_BUILD_SDK)
     target_compile_definitions(engine_core PUBLIC KROM_SDK_BUILD_ID="${KROM_SDK_BUILD_ID}")
 endif()
@@ -1019,6 +1039,11 @@ elseif(KROM_BUILD_EDITOR AND KROM_BUILD_VULKAN AND TARGET engine_platform_glfw A
         KROM_APP_BACKEND_VULKAN tests/test_editor_loading_runtime.cpp)
     set_target_properties(krom_editor_loading_tests PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
+foreach(_backend IN ITEMS vulkan dx11)
+    if(TARGET krom_texture_encoder AND TARGET krom_editor_${_backend})
+        add_dependencies(krom_editor_${_backend} krom_texture_encoder)
+    endif()
+endforeach()
 foreach(_backend IN ITEMS dx11)
     if(TARGET krom_editor_${_backend} AND TARGET engine_platform_win32)
         string(TOUPPER "${_backend}" _backend_upper)
@@ -1227,6 +1252,15 @@ if(TARGET engine_physics)
     endif()
 endif()
 add_test(NAME engine_suites COMMAND krom_tests)
+if(WIN32)
+    find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(krom_asset_reader_tests tests/test_asset_packages.cpp)
+        target_link_libraries(krom_asset_reader_tests PRIVATE engine_core)
+        add_test(NAME asset_packages COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_SOURCE_DIR}/tests/asset_reader_fixture.py" $<TARGET_FILE:krom_asset_reader_tests>)
+    endif()
+endif()
 krom_link_self_registering_addon(krom_tests engine_null)
 krom_link_self_registering_addon(krom_tests engine_dx11)
 endif()

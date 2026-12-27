@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "renderer/IBLCacheSerializer.hpp"
 #include "core/PathUtf8.hpp"
 #include "core/Debug.hpp"
@@ -34,19 +35,15 @@ namespace engine::renderer {
 #pragma pack(pop)
         static_assert(sizeof(FileHeader) == 64u, "FileHeader must be exactly 64 bytes");
 
-        [[nodiscard]] static bool ReadAll(std::FILE* f, void* dst, size_t bytes) noexcept
-        { return std::fread(dst, 1u, bytes, f) == bytes; }
+        [[nodiscard]] static bool ReadAll(std::istream& f, void* dst, size_t bytes) noexcept
+        { return bool(f.read(static_cast<char*>(dst), bytes)); }
 
         [[nodiscard]] static bool WriteAll(std::FILE* f, const void* src, size_t bytes) noexcept
         { return std::fwrite(src, 1u, bytes, f) == bytes; }
 
-        [[nodiscard]] static bool SeekTo(std::FILE* f, uint64_t offset) noexcept
+        [[nodiscard]] static bool SeekTo(std::istream& f, uint64_t offset) noexcept
         {
-#ifdef _WIN32
-            return _fseeki64(f, static_cast<__int64>(offset), SEEK_SET) == 0;
-#else
-            return std::fseek(f, static_cast<long>(offset), SEEK_SET) == 0;
-#endif
+            return bool(f.seekg(static_cast<std::streamoff>(offset)));
         }
 
         // Describe why a header is invalid (single mismatch reason for logging).
@@ -67,10 +64,9 @@ namespace engine::renderer {
 
         [[nodiscard]] static bool ReadHeaderOnly(const std::string& path, FileHeader& outHeader) noexcept
         {
-            std::FILE* f = OpenFileUtf8(path, "rb");
+            platform::AssetInput f(PathFromUtf8(path), std::ios::binary);
             if (!f) return false;
             const bool ok = ReadAll(f, &outHeader, sizeof(outHeader));
-            std::fclose(f);
             return ok;
         }
 
@@ -89,12 +85,11 @@ namespace engine::renderer {
 
     bool IBLCacheSerializer::IsValid(const std::string& path, const IBLCacheKey& key) noexcept
     {
-        std::FILE* f = OpenFileUtf8(path, "rb");
+        platform::AssetInput f(PathFromUtf8(path), std::ios::binary);
         if (!f) return false;   // file does not exist — caller handles the MISS log
 
         FileHeader hdr{};
         const bool read = ReadAll(f, &hdr, sizeof(hdr));
-        std::fclose(f);
 
         if (!read)
         {
@@ -113,7 +108,7 @@ namespace engine::renderer {
 
     bool IBLCacheSerializer::Read(const std::string& path, IBLBakedData& outData)
     {
-        std::FILE* f = OpenFileUtf8(path, "rb");
+        platform::AssetInput f(PathFromUtf8(path), std::ios::binary);
         if (!f)
         {
             Debug::LogError("IBLCacheSerializer: cannot open '%s'", path.c_str());
@@ -123,13 +118,11 @@ namespace engine::renderer {
         FileHeader hdr{};
         if (!ReadAll(f, &hdr, sizeof(hdr)))
         {
-            std::fclose(f);
             Debug::LogError("IBLCacheSerializer: truncated header '%s'", path.c_str());
             return false;
         }
         if (hdr.magic != kMagic || hdr.fileVersion != kFileVersion)
         {
-            std::fclose(f);
             Debug::LogError("IBLCacheSerializer: bad magic/version '%s'", path.c_str());
             return false;
         }
@@ -153,7 +146,6 @@ namespace engine::renderer {
         ok = ok && SeekTo(f, hdr.envDataOffset)  && ReadAll(f, outData.environmentData.data(), envBytes);
         ok = ok && SeekTo(f, hdr.irrDataOffset)  && ReadAll(f, outData.irradianceData.data(),  irrBytes);
         ok = ok && SeekTo(f, hdr.prefDataOffset) && ReadAll(f, outData.prefilterData.data(),   prefBytes);
-        std::fclose(f);
 
         if (!ok)
         {

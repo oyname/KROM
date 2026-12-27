@@ -154,11 +154,8 @@ ShaderVariantFlag ResolveNormalEncodingVariantFlag(const ShaderRuntime& runtime,
         if (!texture.IsValid())
             return ShaderVariantFlag::None;
 
-        const assets::TextureAsset* textureAsset = registry->textures.Get(texture);
-        if (!textureAsset)
-            return ShaderVariantFlag::None;
-
-        return textureAsset->metadata.normalEncoding == assets::NormalEncoding::BC5_XY
+        // The material stores a GPU handle. Its index can differ from the CPU asset.
+        return registry->IsGpuNormalBC5(texture)
             ? ShaderVariantFlag::NormalMapBC5
             : ShaderVariantFlag::None;
     }

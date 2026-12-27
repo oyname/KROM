@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "addons/mesh_renderer/MeshRendererSerialization.hpp"
 
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
@@ -426,7 +427,7 @@ bool ImportModelAnimationAssets(assets::AssetPipeline& pipeline,
     const std::string animationFile = assetPath.substr(0, assetPath.rfind('#'));
     if (PathFromUtf8(animationFile).extension() == ".anim")
     {
-        std::ifstream in(pipeline.GetAssetRoot() / PathFromUtf8(animationFile), std::ios::binary);
+        engine::platform::AssetInput in(pipeline.GetAssetRoot() / PathFromUtf8(animationFile), std::ios::binary);
         const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         std::vector<assets::AnimationClip> clips;
         if (source.empty() || !::engine::animation::ParseAnimationSet(source, clips) || clips.empty())
@@ -506,9 +507,9 @@ bool ReadModelClipSettings(const assets::AssetPipeline&  pipeline,
     if (path.is_relative())
         path = pipeline.GetAssetRoot() / path;
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec))
+    if (!engine::platform::IsAssetFile(path, ec))
         return true;
-    std::ifstream in(path, std::ios::binary);
+    engine::platform::AssetInput in(path, std::ios::binary);
     const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     return ::engine::animation::ParseModelClipSettings(source, out, error);
 }

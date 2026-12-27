@@ -220,6 +220,7 @@ struct TextureAsset : AssetBase
     GpuUploadStatus     gpuStatus{};
     TextureMetadata     metadata{};
     TextureLoadRole     loadRole = TextureLoadRole::Auto;
+    uint64_t            uploadedBytes = 0; // includes only GPU mip payloads, not CPU originals
     // Metadaten fuer importierte Texturpfade. Fuer IBL kann eine 2D-Equirect-HDR
     // Quelle importiert und spaeter in echte CubeMaps konvertiert werden; echte
     // importierte CubeMaps laufen ueber dieses Flag direkt als Cubemap-Ressource.
@@ -628,9 +629,14 @@ public:
     // may keep the one before: each live GPU texture stays known, with
     // the texels it was made from (KeepReplacedTexture).
     // srgb: the GPU decodes its color when it is sampled (one asset can have both kinds).
-    void SetGpuTextureAsset(TextureHandle gpuTexture, TextureHandle asset, bool srgb = false)
+    void SetGpuTextureAsset(TextureHandle gpuTexture, TextureHandle asset, bool srgb = false, bool bc5 = false)
     {
-        m_texByGpuTexture[gpuTexture] = GpuTextureSource{ asset, srgb, nullptr };
+        m_texByGpuTexture[gpuTexture] = GpuTextureSource{ asset, srgb, nullptr, bc5 };
+    }
+    [[nodiscard]] bool IsGpuNormalBC5(TextureHandle gpuTexture) const
+    {
+        const auto it = m_texByGpuTexture.find(gpuTexture);
+        return it != m_texByGpuTexture.end() && it->second.bc5;
     }
     void ForgetGpuTexture(TextureHandle gpuTexture) { m_texByGpuTexture.erase(gpuTexture); }
     [[nodiscard]] const TextureAsset* FindTextureByGpuTexture(TextureHandle gpuTexture) const
@@ -700,6 +706,7 @@ private:
         TextureHandle asset;
         bool srgb = false;
         std::shared_ptr<const TextureAsset> replaced;   // set when the asset has other texels now
+        bool bc5 = false;
     };
     std::unordered_map<TextureHandle, GpuTextureSource> m_texByGpuTexture;
     std::unordered_map<std::string, ShaderHandle>   m_shaderByPath;

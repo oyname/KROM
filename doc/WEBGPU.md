@@ -12,7 +12,7 @@ die Aktion **Szene im Browser testen (WebGPU Beta)** wählen. Der Editor
 speichert die Szene, aktualisiert die C++-Registrierung, baut das Spiel in
 `Build/WebPreview` und öffnet den Standardbrowser. Der lokale Server
 lauscht auf einem freien Port von `127.0.0.1` und endet nach zehn Minuten
-ohne Anfrage. Bei einem Fehler das Build-Protokoll lesen.
+ohne aktive Vorschau. Bei weiteren Aufrufen lädt der verbundene Tab die neue Szene automatisch. Bei einem Fehler das Build-Protokoll lesen.
 
 Orange dreht sich mit 90 Grad pro Sekunde, Mint mit −45. Beide Werte sind
 im Inspector des jeweiligen Objekts unter **Rotate** gespeichert. Der
@@ -22,14 +22,22 @@ Fingern laufen beide Markierungen rückwärts. Für einen eigenen Test bei Amber
 `speedDegPerSecond` auf 45 stellen und erneut die Vorschau starten.
 Die Szene beginnt bei jedem Aufruf von vorn.
 
-**Web exportieren (WebGPU Beta)** erzeugt `Build/Web` mit `index.html`,
-`krom.js`, `krom.wasm`, `krom.data`, `manifest.json` und `licenses/`.
+**Web exportieren (WebGPU Beta)** erzeugt in der Standardeinstellung `Build/Web` mit `index.html`,
+`krom.js`, `krom.wasm`, `krom.data`, `project.js`, `project.data`, optional
+`resources.js` und `resources.data`, `manifest.json` und `licenses/`.
 Den vollständigen Ordner auf einen statischen HTTPS-Server kopieren. Der
 Server muss Wasm als `application/wasm` ausliefern. Lokale Dateilinks
 funktionieren nicht. Für ein Handy eine HTTPS-Adresse mit gültigem
 Zertifikat verwenden. Die Loopback-Vorschau ist nur auf dem PC erreichbar.
 Ein vorhandener Export wird vor dem Austausch mit Zeitstempel gesichert.
 Ältere Sicherungen belegen zusätzlichen Platz.
+
+Mit der optionalen Einstellung **Asset-Pakete (Windows und Web)** oder
+`--asset-packs` enthält der Webexport szenenweise `g-*.data`-Dateien und
+den Loader in `index.html`. Er lädt zunächst nur die Gruppen der Startszene.
+`asset-report.json` zeigt für beide Modi die Dateien und ihre Zuordnung.
+Die [Anleitung zu Asset-Paketen](ASSET_PACKS.md) beschreibt Vorladen,
+Abbruch, Wiederholen, das geprüfte Upload-ZIP, Brotli und die Messreihen.
 
 ## WebBounce spielen
 
@@ -102,8 +110,26 @@ Browser nicht laden. Vor dem Build werden die Szenenauswahl, Skriptklassen,
 gespeicherten Felder und direkte Sprite-Verweise geprüft. Die Dateiliste
 für das Datenpaket ist auf erlaubte Inhaltstypen im Standardordner
 `Assets` begrenzt. Skriptordner, Quellcode, DLLs, PDBs und `generated`
-werden nicht eingepackt. Auch ungenutzte Bilder und andere zugelassene
-Assets können enthalten sein. Vor dem Veröffentlichen das Projekt prüfen.
+werden nicht eingepackt. Ab der Szenenauswahl verfolgt der Export Dateiverweise
+in Materialien, Prefabs, Modellen, Sprites und den erkannten Skripten.
+Für zur Laufzeit zusammengesetzte Pfade zusätzliche Muster relativ zu
+`Assets` in `web-assets.json` neben `krom-project.json` angeben, zum Beispiel
+`["Audio/**/*.ogg", "Skins/*.png"]`. Die statische Suche kann beliebigen
+C++-Code nicht auswerten. Vor der Veröffentlichung alle Spielpfade testen.
+
+### Wiederholte Vorschau
+
+Der Fortschritt umfasst Abhängigkeiten, Konfiguration, Programm, Beleuchtung,
+Datenpakete und Veröffentlichung. Ninja prüft das Programm mit `-j2`.
+Ein Szenenwechsel allein erfordert weder Kompilieren noch Linken.
+Im Standardmodus enthält `project.data` Konfiguration und Szenen, `resources.data` die
+benötigten Ressourcen einschließlich vorberechneter Umgebungsbeleuchtung.
+Unter `out/web/packages` werden pro Pakettyp acht Versionen nach Inhalt
+wiederverwendet. Die Vorschau verwendet nach Inhalt versionierte URLs
+und SHA-256-ETags. Ressourcenpakete ab 8 MiB speichert Emscripten zusätzlich
+in IndexedDB, soweit der Browser lokalen Speicher zulässt.
+Nur vollständig unveränderte generierte Vorschauordner werden beim Wechsel
+verworfen. Alte und manuell ergänzte Ausgaben bleiben erhalten.
 
 ## Unterstützter Umfang
 
@@ -149,6 +175,7 @@ Assets können enthalten sein. Vor dem Veröffentlichen das Projekt prüfen.
 
 ```powershell
 python tests/test_web_export.py
+python tests/test_web_delivery.py
 python tools/web_export.py projects/WebBounce
 python tests/test_web_shaders.py
 node tests/webgpu_browser.cjs projects/WebBounce/Build/Web index.html bounce

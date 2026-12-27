@@ -95,6 +95,7 @@ struct RuntimeBuildJob;
 // editor while it runs (backend, scenes, assets, settings) do not leak into it.
 struct ProjectExportPlan
 {
+    engine::app::build::ProcessCommand packCommand{};
     std::filesystem::path buildDir;    // runtime build tree (runtime-<profile>)
     std::filesystem::path exportDir;   // Build/<profile>-<backend>
     std::filesystem::path stagingDir;  // Build/.staging-<profile>-<backend>: Content/ + krom-project.json
@@ -260,7 +261,7 @@ private:
     void PollRuntimeBuild();
     [[nodiscard]] bool LaunchPlayRuntime(const std::filesystem::path& buildDir);
     // Copies the project assets and krom-project.json into plan.stagingDir.
-    [[nodiscard]] bool StageProjectExport(const ProjectExportPlan& plan);
+    [[nodiscard]] bool StageProjectExport(ProjectExportPlan& plan);
     [[nodiscard]] bool FinishProjectExport(const ProjectExportPlan& plan);
     void RefreshBuildExcludeState();
     // Listet alle .json-Dateien in Assets/Scenes/ (ohne Suffix).

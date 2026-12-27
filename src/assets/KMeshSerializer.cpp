@@ -2,6 +2,7 @@
 // KROM Engine — src/assets/KMeshSerializer.cpp
 // Binary mesh cache: flat SubMeshData arrays -> interleaved .kmesh file.
 // =============================================================================
+#include "platform/AssetFile.hpp"
 #include "assets/KMeshSerializer.hpp"
 #include "core/PathUtf8.hpp"
 #include "assets/KMeshFormat.hpp"
@@ -143,7 +144,7 @@ void WriteVector(std::ofstream& f, const std::vector<T>& v)
 }
 
 template<typename T>
-bool ReadVector(std::ifstream& f, std::vector<T>& v, size_t count)
+bool ReadVector(std::istream& f, std::vector<T>& v, size_t count)
 {
     v.resize(count);
     if (count == 0u) return true;
@@ -196,7 +197,7 @@ bool ValidateMeshlets(const SubMeshMeshlets& m, uint32_t vertexCount, uint32_t i
     return true;
 }
 
-bool ReadMeshletSection(std::ifstream& f, std::uintmax_t fileSize, SubMeshMeshlets& out,
+bool ReadMeshletSection(std::istream& f, std::uintmax_t fileSize, SubMeshMeshlets& out,
                         uint32_t vertexCount, uint32_t indexCount)
 {
     out.Clear();
@@ -242,6 +243,7 @@ std::filesystem::path KMeshCachePath(const std::filesystem::path& sourcePath)
 
 bool KMeshSave(const std::filesystem::path& cachePath, const std::vector<SubMeshData>& submeshes)
 {
+    if (platform::IsPackedPath(cachePath)) return false;
     if (submeshes.empty()) return false;
 
     const MeshLayout L = BuildLayout(submeshes[0]);
@@ -366,7 +368,7 @@ bool KMeshSave(const std::filesystem::path& cachePath, const std::vector<SubMesh
 bool KMeshTryLoad(const std::filesystem::path& cachePath, std::vector<SubMeshData>& outSubmeshes,
                   uint32_t* outVersion)
 {
-    std::ifstream f(cachePath, std::ios::binary);
+    engine::platform::AssetInput f(cachePath, std::ios::binary);
     if (!f) return false;
 
     KMeshHeader hdr{};
@@ -444,7 +446,7 @@ bool KMeshTryLoad(const std::filesystem::path& cachePath, std::vector<SubMeshDat
     // Dateigröße begrenzt alle folgenden Allokationen: kein Zähler aus der
     // Datei darf mehr Speicher anfordern, als die Datei Bytes liefern kann.
     std::error_code sizeEc;
-    const std::uintmax_t fileSize = std::filesystem::file_size(cachePath, sizeEc);
+    const std::uintmax_t fileSize = engine::platform::AssetSize(cachePath, sizeEc);
     const std::streamoff pos = f.tellg();
     if (sizeEc || pos < 0 || static_cast<std::uintmax_t>(pos) > fileSize)
         return false;

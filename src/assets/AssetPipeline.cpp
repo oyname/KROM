@@ -1,3 +1,5 @@
+#include "platform/AssetMetrics.hpp"
+#include "platform/AssetFile.hpp"
 #include "assets/AssetPipeline.hpp"
 #include "assets/BuiltinMeshes.hpp"
 #include "assets/TextureMips.hpp"
@@ -6,6 +8,7 @@
 #include "assets/MeshletBuilder.hpp"
 #include "assets/KMeshFormat.hpp"
 #include "assets/TextureImporter.hpp"
+#include "assets/PreparedTexture.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
 #include "jobs/JobSystem.hpp"
@@ -414,6 +417,15 @@ namespace engine::assets {
     fs::path AssetPipeline::Resolve(const std::string& path) const
     {
         fs::path p = PathFromUtf8(path);
+        if (!m_exportRoot.empty())
+        {
+            const auto rel = PathFromUtf8(ToAssetRelative(p)).lexically_normal();
+            if (!rel.empty() && rel.is_relative() && *rel.begin() != "..")
+            {
+                const auto candidate = m_exportRoot / rel;
+                if (m_fs->FileExists(PathToUtf8(candidate).c_str())) return candidate;
+            }
+        }
         if (p.is_absolute() || m_assetRoot.empty()) return p;
         return m_assetRoot / p;
     }
@@ -612,7 +624,7 @@ namespace engine::assets {
             const fs::path cachePath = KMeshCachePath(path);
             const auto srcStats   = m_fs->GetFileStats(PathToUtf8(path).c_str());
             const auto cacheStats = m_fs->GetFileStats(PathToUtf8(cachePath).c_str());
-            if (srcStats.exists && cacheStats.exists
+            if (!platform::IsPackedPath(path) && srcStats.exists && cacheStats.exists
                 && cacheStats.lastModifiedTimestamp >= srcStats.lastModifiedTimestamp)
             {
                 std::vector<SubMeshData> cached;
@@ -1350,31 +1362,10 @@ namespace engine::assets {
             {
                 Debug::LogError("AssetPipeline.cpp: texture '%s' requests unsupported sampled format=%u on backend '%s'",
                     a.debugName.c_str(), static_cast<unsigned>(td.format), m_device->GetBackendName());
-                if (a.metadata.normalEncoding == NormalEncoding::BC5_XY)
-                {
-                    Debug::LogError("AssetPipeline.cpp: BC5 normal map fallback is unavailable because no RGB source payload exists in this runtime path");
-                }
                 a.gpuStatus.uploaded = false;
                 a.gpuStatus.dirty = true;
                 return;
             }
-            auto it = m_gpuTextures.find(h);
-            if (it != m_gpuTextures.end() && it->second.IsValid() && a.gpuStatus.dirty)
-            {
-                // Nicht sofort zerstören: Material-Instanzen/Descriptoren können
-                // den alten GPU-TextureHandle noch für bereits aufgebaute Frames
-                // referenzieren. Sofortiges Destroy/Recreate erzeugt stale Handles
-                // und kann Vulkan in VK_ERROR_DEVICE_LOST treiben. Der Asset-Handle
-                // zeigt ab jetzt auf die neue GPU-Textur; alte Handles werden erst
-                // beim AssetPipeline-Shutdown freigegeben.
-                m_retiredGpuTextures.push_back(it->second);
-                it->second = {};
-            }
-            if (it == m_gpuTextures.end())
-                it = m_gpuTextures.emplace(h, m_device->CreateTexture(td)).first;
-            else if (!it->second.IsValid())
-                it->second = m_device->CreateTexture(td);
-
             const size_t expectedBytes = ComputeTotalTextureByteSize(a);
             if (expectedBytes == 0u)
             {
@@ -1393,6 +1384,67 @@ namespace engine::assets {
                 return;
             }
 
+            // Keep the original RGBA chain for CPU alpha/GI queries and as a
+            // complete fallback. Only substitute the GPU payload after validation.
+            const auto originalFormat = td.format;
+            std::vector<uint8_t> preparedBytes;
+            std::span<const uint8_t> payload(a.pixelData);
+            if (m_gpuTexturesEnabled && a.format == TextureFormat::RGBA8_UNORM &&
+                !a.isCubemap && a.arraySize == 1 && a.depth == 1 && !a.path.empty())
+            {
+                const bool normal = a.loadRole == TextureLoadRole::NormalMap;
+                const bool color = !normal && IsSRGBColorSpace(a.metadata);
+                const auto role = normal ? prepared::Normal : color ? prepared::Color : prepared::Linear;
+                const auto fmt = normal ? Format::BC5_UNORM : color ? Format::BC7_UNORM_SRGB : Format::BC7_UNORM;
+                const auto suffix = normal ? ".normal.kbc" : color ? ".color.kbc" : ".linear.kbc";
+                // D3D11 requires 4-aligned base dimensions. Its tail mips are still rounded up.
+                const bool aligned = ((a.width | a.height) & 3u) == 0 ||
+                                     std::string_view(m_device->GetBackendName()) != "DirectX11";
+                const auto name = PathToUtf8(Resolve(a.path)) + suffix;
+                if (aligned && m_fs->FileExists(name.c_str()) &&
+                    m_device->SupportsTextureFormat(fmt,td.usage))
+                {
+                    prepared::Header header{};
+                    if (m_fs->ReadFile(name.c_str(),preparedBytes) &&
+                        prepared::Parse(preparedBytes,header) && header.role == role &&
+                        header.width == a.width && header.height == a.height && header.levels == a.mipLevels &&
+                        header.sourceCrc == prepared::Checksum(payload.first(size_t(a.width)*a.height*4)))
+                    {
+                        td.format = fmt;
+                        payload = std::span<const uint8_t>(preparedBytes).subspan(sizeof header);
+                    }
+                    else Debug::Log("KROM GPU: using original for invalid or stale '%s'",name.c_str());
+                }
+            }
+            auto it = m_gpuTextures.find(h);
+            if (it != m_gpuTextures.end() && it->second.IsValid() && a.gpuStatus.dirty)
+            {
+                // Nicht sofort zerstören: Material-Instanzen/Descriptoren können
+                // den alten GPU-TextureHandle noch für bereits aufgebaute Frames
+                // referenzieren. Sofortiges Destroy/Recreate erzeugt stale Handles
+                // und kann Vulkan in VK_ERROR_DEVICE_LOST treiben. Der Asset-Handle
+                // zeigt ab jetzt auf die neue GPU-Textur; alte Handles werden erst
+                // beim AssetPipeline-Shutdown freigegeben.
+                m_retiredGpuTextures.push_back(it->second);
+                it->second = {};
+            }
+            if (it == m_gpuTextures.end())
+                it = m_gpuTextures.emplace(h, m_device->CreateTexture(td)).first;
+            else if (!it->second.IsValid())
+                it->second = m_device->CreateTexture(td);
+
+            if (!it->second.IsValid() && td.format != originalFormat)
+            {
+                td.format = originalFormat;
+                payload = a.pixelData;
+                it->second = m_device->CreateTexture(td);
+            }
+            if (!it->second.IsValid())
+            {
+                Debug::LogError("AssetPipeline: texture creation failed for '%s'",a.debugName.c_str());
+                a.gpuStatus.uploaded = false;
+                return;
+            }
             size_t byteOffset = 0u;
             for (uint32_t arrayLayer = 0u; arrayLayer < std::max(1u, a.arraySize); ++arrayLayer)
             {
@@ -1401,9 +1453,9 @@ namespace engine::assets {
                     const uint32_t mipWidth = std::max(1u, a.width >> mip);
                     const uint32_t mipHeight = std::max(1u, a.height >> mip);
                     const uint32_t mipDepth = std::max(1u, a.depth >> mip);
-                    const auto layout = ComputeTextureUploadLayout(a.format, mipWidth, mipHeight, mipDepth);
+                    const auto layout = ComputeTextureUploadLayout(td.format, mipWidth, mipHeight, mipDepth);
                     const size_t mipByteSize = static_cast<size_t>(layout.byteSize);
-                    if (mipByteSize == 0u || (byteOffset + mipByteSize) > a.pixelData.size())
+                    if (mipByteSize == 0u || (byteOffset + mipByteSize) > payload.size())
                     {
                         Debug::LogError("AssetPipeline.cpp: texture '%s' computed invalid mip upload layout at mip=%u layer=%u",
                             a.debugName.c_str(), mip, arrayLayer);
@@ -1412,12 +1464,21 @@ namespace engine::assets {
                         return;
                     }
 
-                    m_device->UploadTextureData(it->second, a.pixelData.data() + byteOffset, mipByteSize, mip, arrayLayer);
+                    m_device->UploadTextureData(it->second, payload.data() + byteOffset, mipByteSize, mip, arrayLayer);
                     byteOffset += mipByteSize;
                 }
             }
 
-            m_registry.SetGpuTextureAsset(it->second, h, td.format == Format::RGBA8_UNORM_SRGB);
+#ifdef _WIN32
+            if (platform::metrics::enabled) platform::metrics::textureUploads += byteOffset;
+#endif
+            a.uploadedBytes = byteOffset;
+            if (td.format != originalFormat)
+                Debug::Log("KROM GPU: %s %s (%zu -> %zu bytes, %u mips)",a.path.c_str(),
+                    td.format == Format::BC5_UNORM ? "BC5" : "BC7",expectedBytes,byteOffset,td.mipLevels);
+            m_registry.SetGpuTextureAsset(it->second, h,
+                td.format == Format::RGBA8_UNORM_SRGB || td.format == Format::BC7_UNORM_SRGB,
+                td.format == Format::BC5_UNORM);
             a.gpuStatus.uploaded = true;
             a.gpuStatus.dirty = false;
             });
@@ -1491,7 +1552,11 @@ namespace engine::assets {
     {
         if (ref.path.empty()) return;
 
-        ref.texture = LoadTexture(ref.path);
+        // Preserve the original handle sharing and mip inference outside an opted-in export.
+        const auto role = !m_gpuTexturesEnabled ? TextureLoadRole::Auto :
+            semantic == TextureSemantic::Normal ? TextureLoadRole::NormalMap :
+            colorSpace == ColorSpace::Linear ? TextureLoadRole::LinearData : TextureLoadRole::Auto;
+        ref.texture = LoadTexture(ref.path,role);
         if (!ref.texture.IsValid()) return;
 
         auto* tex = m_registry.textures.Get(ref.texture);

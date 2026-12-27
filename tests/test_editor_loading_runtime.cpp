@@ -5,6 +5,9 @@
 #include "../projects/WebGallery/Assets/Scripts/GalleryPath.hpp"
 #include <map>
 #include <numeric>
+#include <array>
+#include <optional>
+#include "platform/VisualClock.hpp"
 #include "app/editor/EnginePaths.hpp"
 #include "app/editor/BuildTools.hpp"
 #include "addons/animation/AnimationComponents.hpp"
@@ -20,6 +23,8 @@
 #include "addons/editor/EditorAnimationControllers.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "assets/AssetRegistry.hpp"
+#include "platform/AssetFile.hpp"
+#include "assets/AssetPipeline.hpp"
 #include "assets/KMeshSerializer.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "core/PathUtf8.hpp"
@@ -62,6 +67,7 @@ struct EditorLoadingSmokeTest final : IAppScene
     std::string switchProject;
     int switches = 0;
     bool webPreview = false;
+    bool assetPacks = false;
     bool webQuality = false;
     bool webStarted = false;
     bool sdkFlow = false;
@@ -1978,6 +1984,7 @@ struct EditorLoadingSmokeTest final : IAppScene
             {
                 Check(externalStepOk, "external testbuild game starts and renders all scenes");
                 reloadStage = 9;
+                if (assetPacks) app.m_editorFrameCtx->projectSettings.assetPacks = true;
                 Check(app.ExportProjectBuild(), "start full external project export");
             }
             else if (reloadStage == 9)
@@ -1985,6 +1992,19 @@ struct EditorLoadingSmokeTest final : IAppScene
                 const auto exported = reloadRoot / "Build" / ("runtime-Release-" + backend);
                 Check(std::filesystem::exists(exported / "krom-project.json") &&
                     std::filesystem::exists(exported / "licenses/KROM-LICENSE.txt"), "external export contains project and licenses");
+                if (assetPacks)
+                {
+                    std::error_code ec;
+                    unsigned count = 0;
+                    for (const auto& entry : std::filesystem::directory_iterator(exported / "Content", ec))
+                    {
+                        Check(entry.is_regular_file() && entry.path().extension() == ".pak",
+                              "package export contains no loose project assets");
+                        ++count;
+                    }
+                    Check(!ec && count && std::filesystem::is_regular_file(exported / "asset-report.json") &&
+                        !std::filesystem::exists(exported / ".inputs"), "packed project report and clean export");
+                }
                 Check(app.m_editorFrameCtx->lastFileMessage.starts_with(Translate("export.success")),
                     "exported game starts and completes shader warmup");
                 Check(app.LoadProjectFile(PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "projects/DemoProject/krom-project.json")),
@@ -2508,6 +2528,7 @@ struct EditorLoadingSmokeTest final : IAppScene
 
     // --perf <krom-project.json>: echtes Projekt laden und mittlere Bildzeit messen.
     std::string perfProject;
+    std::filesystem::path galleryExport;
     std::filesystem::path gtaoCaptureDir;
     EntityID gtaoBody{};
     math::Vec3 gtaoOriginalPosition{};
@@ -2558,7 +2579,42 @@ struct EditorLoadingSmokeTest final : IAppScene
 
     std::filesystem::path galleryDir;
     std::ofstream galleryLog, galleryPixels;
+    static constexpr int kGalleryWarmup = 360;
     int galleryFrame = -30;
+    bool galleryFixed = false;
+    int galleryWarmupFrames = 0;
+    int galleryStableIntervals = 0;
+    std::array<double, 16 * 9> galleryLastLevels{};
+
+    // Compare 60x60 tile means over half-second intervals. A stable whole-image
+    // average alone could hide a wall brightening while the floor darkens.
+    bool CheckGalleryWarmup(const std::vector<uint8_t>& pixels)
+    {
+        std::array<double, 16 * 9> levels{};
+        for (size_t y = 0; y < 540; ++y)
+            for (size_t x = 0; x < 960; ++x)
+            {
+                const auto* rgb = pixels.data() + (y * 960 + x) * 4;
+                levels[(y / 60) * 16 + x / 60] +=
+                    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            }
+        double mean = 0.0, peak = 0.0;
+        for (size_t i = 0; i < levels.size(); ++i)
+        {
+            levels[i] /= 3600.0;
+            const double step = std::abs(levels[i] - galleryLastLevels[i]);
+            mean += step;
+            peak = std::max(peak, step);
+        }
+        mean /= static_cast<double>(levels.size());
+        galleryLastLevels = levels;
+        const bool baseline = galleryWarmupFrames == kGalleryWarmup - 60;
+        galleryStableIntervals = !baseline && mean <= 0.35 && peak <= 2.0 ? galleryStableIntervals + 1 : 0;
+        std::printf("GALLERY warmup=%d mean_step=%.4f peak_step=%.4f stable=%d\n",
+                    galleryWarmupFrames, baseline ? 0.0 : mean, baseline ? 0.0 : peak, galleryStableIntervals);
+        return galleryStableIntervals >= 2;
+    }
+
     bool UpdateGallery(AppSceneContext& context)
     {
         auto& ui = *app.m_editorFrameCtx;
@@ -2580,8 +2636,15 @@ struct EditorLoadingSmokeTest final : IAppScene
         auto* camera = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Camera"));
         auto* cube = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Cube"));
         if (!camera || !cube) return fail("gallery camera and cube available");
+        if (galleryFixed && galleryFrame == -kGalleryWarmup && ui.state.surfaceCacheEnabled)
+        {
+            if (!app.m_surfaceCacheResources) return fail("gallery GI resources available");
+            renderer::addons::surface_cache::RequestSurfaceCacheReset(*app.m_surfaceCacheResources);
+        }
         // Read the previous completed game view before advancing the path.
-        if (galleryFrame > 0)
+        const bool measureWarmup = galleryFixed && galleryFrame <= 0 &&
+            galleryWarmupFrames >= kGalleryWarmup - 60 && galleryWarmupFrames % 30 == 0;
+        if (galleryFrame > 0 || measureWarmup)
         {
             auto* device = render.GetDevice();
             std::vector<uint8_t> pixels;
@@ -2589,29 +2652,47 @@ struct EditorLoadingSmokeTest final : IAppScene
             if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(app.m_gameView.rt), pixels, w, h)
                 || w != 960 || h != 540 || pixels.size() != w * h * 4u)
                 return fail("gallery game view readback at 960x540");
-            if (galleryFrame == 1)
+            if (measureWarmup)
             {
-                galleryLog.open(galleryDir / "frames.csv");
-                galleryLog << "frame,time_ms,camera_x,cube_x,draws,render_frame,shadow_views,shadow_cached,shadow_draws,shadow_static,shadow_culled,ssr,gi\n";
-                galleryPixels.open(galleryDir / "960x540.rgba", std::ios::binary);
+                const bool settled = CheckGalleryWarmup(pixels);
+                if (galleryFrame == 0 && !settled)
+                {
+                    if (galleryWarmupFrames >= 900)
+                        return fail("gallery lighting failed to settle within 900 frames");
+                    galleryFrame = -60;
+                }
             }
-            const auto time = std::chrono::steady_clock::now() - shaderWaitStart;
-            const auto& stats = render.GetStats();
-            const auto& shadow = stats.shadowPass;
-            galleryLog << galleryFrame - 1 << ',' << std::chrono::duration_cast<std::chrono::milliseconds>(time).count()
-                       << ',' << camera->localPosition.x << ',' << cube->localPosition.x
-                       << ',' << stats.opaqueCpu.draws << ',' << stats.frameIndex
-                       << ',' << shadow.views << ',' << shadow.cachedViews << ',' << shadow.drawn
-                       << ',' << shadow.staticDrawn << ',' << shadow.culled << ',' << ui.state.ssrEnabled
-                       << ',' << ui.state.surfaceCacheEnabled << '\n';
-            galleryPixels.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
-            if (!galleryLog || !galleryPixels) return fail("write gallery output");
-            if (galleryFrame == gallery::frames)
+            else
             {
-                context.renderLoop.GetWindow()->RequestClose();
-                return true;
+                if (galleryFrame == 1)
+                {
+                    galleryLog.open(galleryDir / "frames.csv");
+                    galleryLog << "frame,time_ms,camera_x,cube_x,draws,render_frame,shadow_views,shadow_cached,shadow_draws,shadow_static,shadow_culled,ssr,gi";
+                    if (galleryFixed) galleryLog << ",sim_frame,warmup_frames";
+                    galleryLog << '\n';
+                    galleryPixels.open(galleryDir / "960x540.rgba", std::ios::binary);
+                }
+                const auto time = std::chrono::steady_clock::now() - shaderWaitStart;
+                const auto& stats = render.GetStats();
+                const auto& shadow = stats.shadowPass;
+                galleryLog << galleryFrame - 1 << ',' << std::chrono::duration_cast<std::chrono::milliseconds>(time).count()
+                           << ',' << camera->localPosition.x << ',' << cube->localPosition.x
+                           << ',' << stats.opaqueCpu.draws << ',' << stats.frameIndex
+                           << ',' << shadow.views << ',' << shadow.cachedViews << ',' << shadow.drawn
+                           << ',' << shadow.staticDrawn << ',' << shadow.culled << ',' << ui.state.ssrEnabled
+                           << ',' << ui.state.surfaceCacheEnabled;
+                if (galleryFixed) galleryLog << ',' << app.m_timing.GetFrameCount() << ',' << galleryWarmupFrames;
+                galleryLog << '\n';
+                galleryPixels.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+                if (!galleryLog || !galleryPixels) return fail("write gallery output");
+                if (galleryFrame == gallery::frames)
+                {
+                    context.renderLoop.GetWindow()->RequestClose();
+                    return true;
+                }
             }
         }
+        if (galleryFrame < 0) ++galleryWarmupFrames;
         camera->localPosition.x = gallery::CameraX(galleryFrame);
         cube->localPosition.x = gallery::CubeX(galleryFrame);
         camera->dirty = cube->dirty = true;
@@ -3863,6 +3944,7 @@ struct EditorLoadingSmokeTest final : IAppScene
                 if (++readyFrames < 5) return true;
                 webStarted = true;
                 app.m_editorFrameCtx->webQuality = webQuality;
+                if (assetPacks) app.m_editorFrameCtx->projectSettings.assetPacks = true;
                 if (webQuality) app.m_editorFrameCtx->webEffects = 15;
                 Check(app.m_editorFrameCtx->exportWeb && app.m_editorFrameCtx->exportWeb(webPreview),
                       "start WebGPU export through editor build job");
@@ -3873,6 +3955,13 @@ struct EditorLoadingSmokeTest final : IAppScene
             Check(PathFromUtf8(app.m_editorFrameCtx->lastFileMessage) == dir, "editor completed WebGPU build");
             for (const char* file : {"index.html", "krom.js", "krom.wasm", "krom.data", "manifest.json"})
                 Check(std::filesystem::is_regular_file(dir / file), file);
+            if (assetPacks)
+            {
+                std::ifstream page(dir / "index.html");
+                std::string html{std::istreambuf_iterator<char>(page),{}};
+                Check(html.find("installKromPackages(Module,") != std::string::npos &&
+                      std::filesystem::is_regular_file(dir / "asset-report.json"), "web package loader and report");
+            }
             if (webQuality)
             {
                 std::ifstream input(dir / "index.html");
@@ -4283,6 +4372,20 @@ struct EditorLoadingSmokeTest final : IAppScene
             const char* projectOverride = std::getenv("KROM_TEST_PROJECT");
             const std::string projectFile = !perfProject.empty() ? perfProject
                 : projectOverride ? std::string(projectOverride) : PathToUtf8(root / "krom-project.json");
+            if (!galleryExport.empty())
+            {
+                std::ifstream input(galleryExport/"krom-project.json",std::ios::binary);
+                std::string error;
+                const auto cfg = engine::serialization::JsonParser::Parse(
+                    std::string(std::istreambuf_iterator<char>(input),{}),error);
+                const auto* assetRoot = cfg.Get("assetRoot");
+                if (!error.empty() || !assetRoot || assetRoot->AsString()!="Content") return 2;
+                std::vector<std::string> packages;
+                if (const auto* list=cfg.Get("assetPackages"))
+                    for (const auto& entry:list->arrayVal) packages.push_back(entry.AsString());
+                if (!engine::platform::MountAssetPackages(galleryExport/"Content",packages)) return 2;
+                app.m_assetPipeline->SetExportRoot(galleryExport/"Content",engine::ReadProjectSettings(cfg).gpuTextures);
+            }
             if (startupProject)
                 startupProjectFile = projectFile;
             else
@@ -4438,6 +4541,19 @@ struct EditorLoadingSmokeTest final : IAppScene
 
 int main(int argc, char** argv)
 {
+    std::optional<engine::platform::VisualClock::ScopedCapture> fixedClock;
+    std::filesystem::path galleryExport;
+    if (argc > 3 && std::string_view(argv[1]) == "--gallery")
+        for (int i = 4; i < argc; ++i)
+        {
+            const std::string_view flag(argv[i]);
+            if (flag == "--asset-export" && galleryExport.empty() && i + 1 < argc)
+                galleryExport = std::filesystem::absolute(engine::PathFromUtf8(argv[++i]));
+            else if (flag == "--fixed-60hz" && !fixedClock)
+                fixedClock.emplace();
+            else
+                return 2;
+        }
     engine::app::EditorLoadingSmokeTest test;
     if (argc > 1 && std::string_view(argv[1]) == "--sdk-project-flow")
         return test.TestSdkProjectFlow();
@@ -4496,6 +4612,9 @@ int main(int argc, char** argv)
     {
         test.perfProject = argv[2];
         test.galleryDir = engine::PathFromUtf8(argv[3]);
+        test.galleryExport = galleryExport;
+        test.galleryFixed = fixedClock.has_value();
+        if (test.galleryFixed) test.galleryFrame = -test.kGalleryWarmup;
         std::filesystem::create_directories(test.galleryDir);
     }
     if (argc > 3 && std::string_view(argv[1]) == "--gtao-motion")
@@ -4515,15 +4634,21 @@ int main(int argc, char** argv)
                      std::string_view(argv[1]) == "--external-export-only"))
     {
         test.reloadProject = argv[2];
+        test.assetPacks = argc > 3 && std::string_view(argv[3]) == "--asset-packs";
         test.externalScriptProject = std::string_view(argv[1]) != "--script-reload";
         test.externalExportOnly = std::string_view(argv[1]) == "--external-export-only";
         test.externalProjectExport = std::string_view(argv[1]) == "--external-project-export" || test.externalExportOnly;
     }
-    if ((argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--quality")) &&
+    if (argc >= 3 && argc <= 5 &&
         (std::string_view(argv[1]) == "--web-export" || std::string_view(argv[1]) == "--web-preview"))
     {
         test.webExport = true;
-        test.webQuality = argc == 4;
+        for (int i = 3; i < argc; ++i)
+        {
+            if (std::string_view(argv[i]) == "--quality") test.webQuality = true;
+            else if (std::string_view(argv[i]) == "--asset-packs") test.assetPacks = true;
+            else return 2;
+        }
         test.webPreview = std::string_view(argv[1]) == "--web-preview";
         test.perfProject = argv[2];
     }

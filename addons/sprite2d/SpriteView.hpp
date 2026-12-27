@@ -15,6 +15,7 @@
 #include "renderer/RenderFrameTypes.hpp"
 
 #include <chrono>
+#include "platform/VisualClock.hpp"
 #include <memory>
 #include <optional>
 #include <string>
@@ -72,7 +73,7 @@ private:
     bool m_layersRead = false;     // the file was read (again after ReloadAll)
     SpriteDrawList m_list;
     // Clock of animated tiles (seconds since the view was made).
-    std::chrono::steady_clock::time_point m_start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point m_start = engine::platform::VisualClock::Now();
     SpriteImageLoader m_imageLoader;
     std::function<std::optional<std::string>(const std::string&)> m_sheetLoader;
     std::unordered_map<std::string, std::optional<SpritePicture>> m_pictures;   // nullopt = failed

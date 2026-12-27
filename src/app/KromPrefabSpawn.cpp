@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "KromPrefabSpawn.hpp"
 
 #include "addons/camera/CameraComponents.hpp"
@@ -71,8 +72,8 @@ static std::shared_ptr<const engine::addons::prefab::PrefabAsset> AcquireScriptP
 {
     const std::string key = PathToUtf8(path);
     std::error_code ec;
-    const std::filesystem::file_time_type writeTime = std::filesystem::last_write_time(path, ec);
-    const std::uintmax_t fileSize = ec ? 0u : std::filesystem::file_size(path, ec);
+    const std::filesystem::file_time_type writeTime = engine::platform::AssetTime(path, ec);
+    const std::uintmax_t fileSize = ec ? 0u : engine::platform::AssetSize(path, ec);
     if (ec)
     {
         ctx.prefabCache.erase(key);
@@ -245,15 +246,19 @@ int SpawnShaderWarmupAssets(const WarmupContext& ctx)
 
     std::vector<std::string> prefabs;
     std::vector<std::string> materials;
-    std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(ctx.spawn.assetRoot, ec), end; !ec && it != end; it.increment(ec))
+    std::vector<std::string> paths;
+    if (!engine::platform::ListPacked(ctx.spawn.assetRoot, nullptr, paths, true))
     {
-        if (!it->is_regular_file(ec))
-            continue;
-        const std::string ext = PathToUtf8(it->path().extension());
-        if (ext != ".prefab" && ext != ".mat")
-            continue;
-        const std::string relative = PathToGenericUtf8(it->path().lexically_relative(ctx.spawn.assetRoot));
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator it(ctx.spawn.assetRoot, ec), end; !ec && it != end; it.increment(ec))
+            if (it->is_regular_file(ec)) paths.push_back(PathToUtf8(it->path()));
+    }
+    for (const auto& full : paths)
+    {
+        const auto path = engine::PathFromUtf8(full);
+        const std::string ext = PathToUtf8(path.extension());
+        if (ext != ".prefab" && ext != ".mat") continue;
+        const std::string relative = PathToGenericUtf8(path.lexically_relative(ctx.spawn.assetRoot));
         (ext == ".prefab" ? prefabs : materials).push_back(relative);
     }
     std::sort(prefabs.begin(), prefabs.end());

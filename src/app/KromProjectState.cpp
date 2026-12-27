@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "KromProjectState.hpp"
 
 #include "addons/script/ScriptList.hpp"
@@ -195,7 +196,20 @@ bool ReadProjectFile(const ProjectStateContext& ctx, const char* projectFilePath
         return false;
     }
 
-    ctx.projectRoot = std::filesystem::weakly_canonical(projectPath.parent_path());
+    const auto projectRoot = std::filesystem::weakly_canonical(std::filesystem::absolute(projectPath).parent_path());
+    std::vector<std::string> packages;
+    if (const auto* list = root.Get("assetPackages"))
+    {
+        const auto* assets = root.Get("assetRoot");
+        if (!assets || assets->AsString() != "Content" || !list->IsArray() || list->arrayVal.empty())
+        {
+            engine::Debug::LogError("KROM PAK: invalid assetPackages in project");
+            return false;
+        }
+        for (const auto& item : list->arrayVal) packages.push_back(item.AsString());
+    }
+    if (!engine::platform::MountAssetPackages(projectRoot / "Content", packages)) return false;
+    ctx.projectRoot = projectRoot;
     ctx.projectSettings = engine::ReadProjectSettings(root);
     LoadUserGameSettings(ctx.render, ctx.projectSettings.windowTitle);   // needs the window title
     ctx.game.SetProjectSettings(ctx.projectSettings);

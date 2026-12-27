@@ -21,6 +21,11 @@ void Context::Error(const char *reason, wgpu::StringView message)
     std::string text(reason);
     if (message.data)
         text += ": " + std::string(std::string_view(message));
+#ifdef __EMSCRIPTEN__
+    if (EM_ASM_INT({
+        return Module['kromOriginalTextures'] && Module['kromOriginalTextures'](UTF8ToString($0)) ? 1 : 0;
+    },text.c_str())) return;
+#endif
     fprintf(stderr, "%s\n", text.c_str());
 #ifdef __EMSCRIPTEN__
     // clang-format off
@@ -69,6 +74,15 @@ void Context::Start(void *hwnd)
                 return Error("Adapter", message);
             adapter = std::move(a);
             wgpu::DeviceDescriptor desc{};
+#ifdef __EMSCRIPTEN__
+            const auto bc = wgpu::FeatureName::TextureCompressionBC;
+            if (EM_ASM_INT({ return Module['kromBC'] ? 1 : 0; }))
+            {
+                if (!adapter.HasFeature(bc)) return Error("BC unavailable on selected adapter",{});
+                desc.requiredFeatureCount = 1;
+                desc.requiredFeatures = &bc;
+            }
+#endif
             desc.SetUncapturedErrorCallback([](const wgpu::Device &, wgpu::ErrorType, wgpu::StringView msg) {
                 Get().Error("WebGPU validation", msg);
             });
@@ -84,6 +98,11 @@ void Context::Start(void *hwnd)
                     if (s != wgpu::RequestDeviceStatus::Success)
                         return Error("Device", msg);
                     device = std::move(d);
+#ifdef __EMSCRIPTEN__
+                    if (EM_ASM_INT({ return Module['kromBC'] ? 1 : 0; }) &&
+                        !device.HasFeature(wgpu::FeatureName::TextureCompressionBC))
+                        return Error("BC unavailable on selected device",{});
+#endif
                     wgpu::SurfaceCapabilities caps{};
                     if (surface.GetCapabilities(adapter, &caps) != wgpu::Status::Success || !caps.formatCount)
                         return Error("No surface formats", {});

@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "addons/text/TextRenderer.hpp"
 
 #include "core/Debug.hpp"
@@ -140,7 +141,7 @@ float4 main(PSIn input) : SV_TARGET
 
 bool FontAtlas::LoadFromFile(const std::filesystem::path& ttfPath, float bakePixelHeight)
 {
-    std::ifstream file(ttfPath, std::ios::binary);
+    engine::platform::AssetInput file(ttfPath, std::ios::binary);
     if (!file)
         return false;
     const std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)),
@@ -286,7 +287,7 @@ bool TextRenderer::EnsureFontLocked()
     std::error_code ec;
     for (const std::filesystem::path& candidate : m_fontCandidates)
     {
-        if (candidate.empty() || !std::filesystem::is_regular_file(candidate, ec))
+        if (candidate.empty() || !engine::platform::IsAssetFile(candidate, ec))
             continue;
         if (m_font.LoadFromFile(candidate))
         {

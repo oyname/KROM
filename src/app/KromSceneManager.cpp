@@ -1,6 +1,9 @@
+#include "platform/AssetFile.hpp"
 #include "KromSceneManager.hpp"
 #ifdef KROM_APP_USE_WEB_PLATFORM
 #include "addons/webgpu/Quality.hpp"
+#include <emscripten.h>
+#include <map>
 #endif
 #ifdef KROM_WITH_2D
 #include "Krom2DSetup.hpp"
@@ -38,6 +41,23 @@ using engine::PathFromUtf8;
 using engine::PathToUtf8;
 
 namespace Krom::internal {
+
+#ifdef KROM_APP_USE_WEB_PLATFORM
+// The browser never blocks a gameplay frame on network I/O.
+EM_JS(int, WebSceneState, (const char* path, int request), {
+    const packs = Module['kromPacks'];
+    if (!packs) return 1;
+    const name = UTF8ToString(path);
+    const state = packs.state(name);
+    if (state === -2 && request) {
+        packs.preload(name);
+        return 0;
+    }
+    return state;
+});
+enum class WebLoad { Exclusive, Additive, Preload };
+static std::map<uint32_t,WebLoad> webLoads;
+#endif
 
 // =============================================================================
 // .kscene Parser
@@ -209,6 +229,9 @@ void ForgetDestroyedEntities(SceneManagerState& manager, const engine::ecs::Worl
 
 void ClearScenes(SceneManagerState& manager)
 {
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    webLoads.clear();
+#endif
     manager.scenes.clear();
     manager.rootScenes.clear();
     manager.persistentEntityIds.clear();
@@ -534,7 +557,7 @@ static bool InstantiateSceneData(const SceneContext& ctx, const KromSceneData& d
 }
 
 static LPSCENE LoadSceneFromData(const SceneContext& ctx, KromSceneData data, bool additive,
-                                 const char* filePath = nullptr)
+                                 const char* filePath = nullptr, uint32_t reservedId = 0)
 {
     if (!data.valid || !ctx.world)
         return NULL_SCENE;
@@ -552,7 +575,7 @@ static LPSCENE LoadSceneFromData(const SceneContext& ctx, KromSceneData data, bo
             UnloadSceneById(ctx, id);
     }
 
-    const uint32_t sceneId = ctx.manager.nextSceneId++;
+    const uint32_t sceneId = reservedId ? reservedId : ctx.manager.nextSceneId++;
     SceneRecord& record = ctx.manager.scenes[sceneId];
     record.name       = data.name;
     record.path       = (filePath && filePath[0] != '\0') ? filePath : data.name;
@@ -569,6 +592,11 @@ static LPSCENE LoadSceneFromData(const SceneContext& ctx, KromSceneData data, bo
         data.name.c_str(), record.rootEntities.size(),
         record.persistent ? "true" : "false");
 
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    EM_ASM({
+        if (globalThis.kromMeasure) globalThis.kromMeasure.scene(UTF8ToString($0));
+    },record.path.c_str());
+#endif
     return LPSCENE{sceneId};
 }
 
@@ -577,7 +605,7 @@ static KromSceneData LoadKsceneFile(const std::filesystem::path& assetRoot,
 {
     const std::filesystem::path resolved =
         std::filesystem::weakly_canonical(assetRoot / PathFromUtf8(path));
-    std::ifstream file(resolved);
+    engine::platform::AssetInput file(resolved);
     if (!file)
     {
         engine::Debug::LogError("krom.h: kscene file not found: %s",
@@ -593,9 +621,69 @@ static KromSceneData LoadKsceneFile(const std::filesystem::path& assetRoot,
 // Scene-Management (krom.h functions)
 // =============================================================================
 
+#ifdef KROM_APP_USE_WEB_PLATFORM
+static LPSCENE RequestWebScene(const SceneContext& ctx, const char* path, WebLoad mode)
+{
+    const int state = WebSceneState(path,1);
+    if (state < 0) return NULL_SCENE;
+    for (auto it = webLoads.begin(); it != webLoads.end();)
+    {
+        const auto existing = ctx.manager.scenes.find(it->first);
+        if (existing != ctx.manager.scenes.end() && it->second == mode && existing->second.path == path)
+            return LPSCENE{it->first};
+        if (existing == ctx.manager.scenes.end() || (mode == WebLoad::Exclusive && it->second == mode))
+        {
+            ctx.manager.scenes.erase(it->first);
+            it = webLoads.erase(it);
+        }
+        else ++it;
+    }
+    if (state == 1 && mode != WebLoad::Preload)
+        return LoadSceneFromData(ctx, LoadKsceneFile(ctx.assetRoot,path),mode == WebLoad::Additive,path);
+    const auto id = ctx.manager.nextSceneId++;
+    auto& record = ctx.manager.scenes[id];
+    record.path = path;
+    record.staging = true;
+    webLoads[id] = mode;
+    return LPSCENE{id};
+}
+
+void PollWebScenes(const SceneContext& ctx)
+{
+    if (webLoads.empty()) return;
+    const auto snapshot = webLoads;
+    for (const auto& [id,mode] : snapshot)
+    {
+        auto it = ctx.manager.scenes.find(id);
+        if (it == ctx.manager.scenes.end()) { webLoads.erase(id); continue; }
+        const auto path = it->second.path;
+        const int state = WebSceneState(path.c_str(),0);
+        if (state == 0) continue;
+        webLoads.erase(id);
+        auto data = state == 1 ? LoadKsceneFile(ctx.assetRoot,path.c_str()) : KromSceneData{};
+        if (!data.valid) { ctx.manager.scenes.erase(it); continue; }
+        if (mode == WebLoad::Preload)
+        {
+            it->second.staging = false;
+            it->second.staged = true;
+            it->second.stagedData = std::move(data);
+        }
+        else
+        {
+            ctx.manager.scenes.erase(it);
+            LoadSceneFromData(ctx,std::move(data),mode == WebLoad::Additive,path.c_str(),id);
+        }
+    }
+}
+#endif
+
 LPSCENE LoadScene(const SceneContext& ctx, const char* path)
 {
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    return RequestWebScene(ctx,path,WebLoad::Exclusive);
+#else
     return LoadSceneFromData(ctx, LoadKsceneFile(ctx.assetRoot, path), false, path);
+#endif
 }
 
 LPSCENE LoadScene(const SceneManagerState& manager, int sceneIndex)
@@ -620,7 +708,11 @@ int GetSceneCount(const SceneManagerState& manager)
 
 LPSCENE LoadSceneAdditive(const SceneContext& ctx, const char* path)
 {
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    return RequestWebScene(ctx,path,WebLoad::Additive);
+#else
     return LoadSceneFromData(ctx, LoadKsceneFile(ctx.assetRoot, path), true, path);
+#endif
 }
 
 LPSCENE LoadSceneAdditive(const SceneManagerState& manager, int sceneIndex)
@@ -640,6 +732,9 @@ LPSCENE LoadSceneAdditive(const SceneManagerState& manager, int sceneIndex)
 
 LPSCENE LoadSceneAsync(const SceneContext& ctx, const char* path)
 {
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    return RequestWebScene(ctx,path,WebLoad::Preload);
+#else
     const uint32_t sceneId = ctx.manager.nextSceneId++;
     SceneRecord& record = ctx.manager.scenes[sceneId];
     record.name    = "";
@@ -656,7 +751,7 @@ LPSCENE LoadSceneAsync(const SceneContext& ctx, const char* path)
     const std::string resolvedStr = PathToUtf8(resolved);
     record.asyncFuture = std::async(std::launch::async, [resolved, resolvedStr]() -> KromSceneData
     {
-        std::ifstream file(resolved);
+        engine::platform::AssetInput file(resolved);
         if (!file)
         {
             engine::Debug::LogError("krom.h: LoadSceneAsync: Datei nicht gefunden: %s",
@@ -670,6 +765,7 @@ LPSCENE LoadSceneAsync(const SceneContext& ctx, const char* path)
 
     engine::Debug::Log("krom.h: LoadSceneAsync gestartet: %s", path);
     return LPSCENE{sceneId};
+#endif
 }
 
 bool IsSceneReady(SceneManagerState& manager, LPSCENE scene)

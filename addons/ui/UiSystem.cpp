@@ -1,9 +1,11 @@
+#include "platform/AssetFile.hpp"
 #include "addons/ui/UiSystem.hpp"
 #include <utility>
 
 #include "addons/ui/UiEdit.hpp"
 #include "addons/ui/UiLayoutComponent.hpp"
 #include "core/Debug.hpp"
+#include "platform/VisualClock.hpp"
 #include "core/PathUtf8.hpp"
 #include "ecs/HierarchyState.hpp"
 
@@ -33,7 +35,7 @@ std::filesystem::path UiSystem::PathOf(const std::string& layoutPath) const
 
 bool UiSystem::LoadLayout(const std::string& layoutPath, UiLayout& out, std::string& error) const
 {
-    std::ifstream stream(PathOf(layoutPath), std::ios::binary);
+    engine::platform::AssetInput stream(PathOf(layoutPath), std::ios::binary);
     if (!stream)
     {
         error = "file not found";
@@ -46,7 +48,7 @@ bool UiSystem::LoadLayout(const std::string& layoutPath, UiLayout& out, std::str
 void UiSystem::Refresh(const std::string& layoutPath, File& file)
 {
     std::error_code ec;
-    std::filesystem::file_time_type written = std::filesystem::last_write_time(PathOf(layoutPath), ec);
+    std::filesystem::file_time_type written = engine::platform::AssetTime(PathOf(layoutPath), ec);
     if (ec)
         written = {};
     if (file.read && written == file.written)
@@ -150,7 +152,7 @@ void UiSystem::SetChosenButton(EntityID entity, std::string path, bool pressed, 
     if (entity != m_chosenEntity || path != m_chosenPath)
         m_fieldShift = 0.f;
     if (entity != m_chosenEntity || path != m_chosenPath || cursor != m_fieldCursor)
-        m_cursorMoved = std::chrono::steady_clock::now();   // a moving caret is seen
+        m_cursorMoved = engine::platform::VisualClock::Now();   // a moving caret is seen
     m_chosenEntity = entity;
     m_chosenPath = std::move(path);
     m_chosenPressed = pressed;
@@ -254,7 +256,7 @@ const UiFrame& UiSystem::Update(ecs::World& world, uint32_t width, uint32_t heig
     std::vector<uint64_t> now;
     if (!shown.empty() && width > 0u && height > 0u)
     {
-        const auto time = std::chrono::steady_clock::now();
+        const auto time = engine::platform::VisualClock::Now();
         const bool check = time >= m_nextCheck;
         if (check)
         {

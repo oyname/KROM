@@ -21,6 +21,7 @@
 #include "renderer/RenderRuntimeFrameBindings.hpp"
 #include "renderer/ShaderCompiler.hpp"
 #include "core/Debug.hpp"
+#include "platform/VisualClock.hpp"
 #include "core/Math.hpp"
 #include "renderer/ShaderRuntime.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
@@ -1170,7 +1171,7 @@ float4 main(PSInput IN) : SV_TARGET
             AutoExposureSettings limits = settings.autoExposure;
             limits.Clamp();
 
-            const auto now = std::chrono::steady_clock::now();
+            const auto now = engine::platform::VisualClock::Now();
             float dt = res.hasLastTime ? std::chrono::duration<float>(now - res.lastTime).count() : 0.0f;
             dt = std::clamp(dt, 0.0f, 0.25f);   // a stall must not skip the whole adaptation
             res.lastTime = now;

@@ -11,7 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def capture(binary_dir, folder, backend, mask, cache=None, ibl=False):
+def capture(binary_dir, folder, backend, mask, cache=None, ibl=False, asset_export=None, fixed_60hz=False):
     target = folder / f"{backend}-{mask:03b}"
     target.mkdir(parents=True, exist_ok=False)
     project = target / "WebGallery"
@@ -39,10 +39,10 @@ def capture(binary_dir, folder, backend, mask, cache=None, ibl=False):
         giEnabled=bool(mask & 4), giGather="cascades", giFarShadows=False,
         shadowSunResolution=2048)
     config.write_text(json.dumps(settings, indent=2), encoding="utf-8")
-    record(binary_dir, target, backend, config, mask, bool(cache), ibl)
+    record(binary_dir, target, backend, config, mask, bool(cache), ibl, asset_export=asset_export, fixed_60hz=fixed_60hz)
 
 
-def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=False):
+def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=False, asset_export=None, fixed_60hz=False):
     exe = binary_dir / ("krom_editor_loading_tests" + ("_dx11" if backend == "dx11" else "") + ".exe")
     env = dict(os.environ, LOCALAPPDATA=str(target / "local"))
     # Adaptive VSync may recreate the Vulkan swapchain under readback load.
@@ -55,14 +55,31 @@ def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=Fals
     metadata = dict(revision=revision, backend=backend, mask=f"{mask:03b}", started=time.time(),
                     warm_cache=warm_cache, ibl=ibl, room=room,
                     executable_mtime=exe.stat().st_mtime, format="960x540 RGBA8")
+    command=[exe,"--gallery",config,target]
+    if fixed_60hz:
+        command.append("--fixed-60hz")
+    if asset_export:
+        export=Path(asset_export).resolve()
+        report=json.loads((export/"asset-report.json").read_text(encoding="utf-8"))
+        metadata.update(assetExport=str(export), gpuTextures=report.get("gpuTextures",False),
+                        assetPacks=bool(report["packages"]))
+        command.extend(["--asset-export",export])
     with (target / "capture.log").open("wb") as log:
-        subprocess.run([exe, "--gallery", config, target], env=env, cwd=binary_dir,
+        subprocess.run(command, env=env, cwd=binary_dir,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
     with (target / "frames.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     if len(rows) != 480 or (target / "960x540.rgba").stat().st_size != 480*960*540*4:
         raise ValueError(f"{target}: incomplete recording")
+    if fixed_60hz:
+        metadata.update(simulationHz=60, warmupFrames=int(rows[0]["warmup_frames"]),
+                        simulationStartFrame=int(rows[0]["sim_frame"]))
+        if not 360 <= metadata["warmupFrames"] <= 900 or metadata["warmupFrames"] % 60:
+            raise ValueError(f"{target}: invalid warmup length")
     for i, row in enumerate(rows):
+        if fixed_60hz and (int(row["sim_frame"]) != metadata["simulationStartFrame"] + i
+                           or int(row["warmup_frames"]) != metadata["warmupFrames"]):
+            raise ValueError(f"{target}: inconsistent capture clock at frame {i}")
         if (int(row["frame"]) != i or int(row["draws"]) <= 0
                 or (not room and int(row["draws"]) != 7)
                 or (not room and int(row["shadow_views"]) != (3 if mask & 1 else 0))
@@ -81,6 +98,9 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("--bin", type=Path, default=ROOT / "out/desktop/bin")
     parser.add_argument("--cache", type=Path, help="Reuse shader caches from a previous mask 7 run")
+    parser.add_argument("--fixed-60hz", action="store_true",
+                        help="Advance visual time at 60 Hz and wait for stable lighting")
+    parser.add_argument("--asset-export",type=Path,help="Use exported content for texture and mesh loading")
     parser.add_argument("--room", type=Path, help="Capture an isolated prepare_room_gallery.py project")
     parser.add_argument("--ibl", action="store_true", help="Enable DemoProject sky2 lighting for SSR tests")
     parser.add_argument("--masks", nargs="+", type=int, choices=range(8), default=range(8),
@@ -94,8 +114,9 @@ if __name__ == "__main__":
             target.mkdir(parents=True, exist_ok=False)
             project = target / "RoomGallery"
             shutil.copytree(args.room, project, ignore=shutil.ignore_patterns("editor", "shader-bin", "Build"))
-            record(args.bin.resolve(), target, api, project / "krom-project.json", 7, False, True, room=True)
+            record(args.bin.resolve(), target, api, project / "krom-project.json", 7, False, True, room=True,
+                   asset_export=args.asset_export, fixed_60hz=args.fixed_60hz)
         raise SystemExit(0)
     for value in args.masks:
         for api in ("vulkan", "dx11"):
-            capture(args.bin.resolve(), args.folder.resolve(), api, value, args.cache, args.ibl)
+            capture(args.bin.resolve(), args.folder.resolve(), api, value, args.cache, args.ibl, args.asset_export, args.fixed_60hz)

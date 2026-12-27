@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "addons/text/FontLibrary.hpp"
 
 #include "core/Debug.hpp"
@@ -77,7 +78,7 @@ FontFace::~FontFace() = default;
 
 bool FontFace::LoadFromFile(const std::filesystem::path& path)
 {
-    std::ifstream file(path, std::ios::binary);
+    engine::platform::AssetInput file(path, std::ios::binary);
     if (!file)
         return false;
     return LoadFromMemory({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
@@ -193,10 +194,10 @@ namespace {
 void FileState(const std::filesystem::path& path, std::filesystem::file_time_type& written, uintmax_t& bytes)
 {
     std::error_code ec;
-    written = std::filesystem::last_write_time(path, ec);
+    written = engine::platform::AssetTime(path, ec);
     if (ec)
         written = {};
-    bytes = std::filesystem::file_size(path, ec);
+    bytes = engine::platform::AssetSize(path, ec);
     if (ec)
         bytes = 0u;
 }

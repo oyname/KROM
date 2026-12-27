@@ -1,6 +1,7 @@
 // =============================================================================
 // KROM Engine - addons/animation/AnimationRetarget.cpp
 // =============================================================================
+#include "platform/AssetFile.hpp"
 #include "addons/animation/AnimationRetarget.hpp"
 
 #include "animation/AnimationEvaluator.hpp"
@@ -112,7 +113,7 @@ bool ParseRetargetMap(const std::string& json, RetargetMapAsset& out, std::strin
 
 bool LoadRetargetMap(const std::filesystem::path& file, RetargetMapAsset& out, std::string* error)
 {
-    std::ifstream in(file, std::ios::binary);
+    engine::platform::AssetInput in(file, std::ios::binary);
     const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (source.empty())
     {
@@ -744,7 +745,7 @@ std::shared_ptr<const RetargetMapAsset> RetargetMapLibrary::Get(const std::strin
     entry.checked = now;
     const std::filesystem::path path = m_assetRoot / PathFromUtf8(assetPath);
     std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(path, ec);
+    const auto stamp = engine::platform::AssetTime(path, ec);
     if (entry.loaded && stamp == entry.stamp)
         return entry.map;
     entry.stamp = ec ? std::filesystem::file_time_type{} : stamp;

@@ -5,6 +5,7 @@
 // cgltf ist eine single-header library (jkuhlmann/cgltf, zero dependencies).
 // Ablageort: third_party/cgltf/cgltf.h
 #define CGLTF_IMPLEMENTATION
+#include "platform/AssetFile.hpp"
 #include "cgltf.h"
 
 #include "GltfImporter.hpp"
@@ -30,47 +31,29 @@ namespace {
 
 // cgltf oeffnet Dateien per narrow fopen (unter Windows ANSI-Codepage). Pfade
 // sind in der Engine UTF-8 — auch die aus den URIs aufgeloesten .bin-Pfade —
-// deshalb ueber OpenFileUtf8 lesen. Freigabe uebernimmt cgltfs Default-Release.
+// deshalb ueber AssetInput lesen. Freigabe uebernimmt cgltfs Default-Release.
 cgltf_result ReadFileUtf8(const cgltf_memory_options* memoryOptions,
                           const cgltf_file_options*,
                           const char* path,
                           cgltf_size* size,
                           void** data)
 {
-    std::FILE* file = OpenFileUtf8(path, "rb");
-    if (!file)
-        return cgltf_result_file_not_found;
-
-    cgltf_size fileSize = size ? *size : 0;
-    if (fileSize == 0)
-    {
-        std::fseek(file, 0, SEEK_END);
-#if defined(_MSC_VER)
-        const long long length = _ftelli64(file);
-#else
-        const long long length = std::ftell(file);
-#endif
-        if (length < 0)
-        {
-            std::fclose(file);
-            return cgltf_result_io_error;
-        }
-        std::fseek(file, 0, SEEK_SET);
-        fileSize = static_cast<cgltf_size>(length);
-    }
-
+    platform::AssetInput file(PathFromUtf8(path), std::ios::binary);
+    if (!file) return cgltf_result_file_not_found;
+    file.seekg(0, std::ios::end);
+    const auto length = file.tellg();
+    if (length < 0 || (size && *size > static_cast<cgltf_size>(length))) return cgltf_result_io_error;
+    file.seekg(0);
+    const cgltf_size fileSize = size && *size ? *size : static_cast<cgltf_size>(length);
     void* buffer = memoryOptions->alloc_func
         ? memoryOptions->alloc_func(memoryOptions->user_data, fileSize)
         : std::malloc(fileSize);
     if (!buffer)
     {
-        std::fclose(file);
         return cgltf_result_out_of_memory;
     }
 
-    const cgltf_size readSize = std::fread(buffer, 1, fileSize, file);
-    std::fclose(file);
-    if (readSize != fileSize)
+    if (!file.read(static_cast<char*>(buffer), fileSize))
     {
         if (memoryOptions->free_func)
             memoryOptions->free_func(memoryOptions->user_data, buffer);

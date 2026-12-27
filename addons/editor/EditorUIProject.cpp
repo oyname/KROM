@@ -2091,6 +2091,10 @@ static void DrawProjectSceneSettings(EditorFrameContext& ctx)
         const char* exportBuilds[] = {"Release", "RelWithDebInfo"};
         value_ui::Combo(LocalizedLabel("settings.test_build").c_str(), &ctx.projectSettings.testBuild, testBuilds, IM_ARRAYSIZE(testBuilds));
         value_ui::Combo(LocalizedLabel("settings.export_build").c_str(), &ctx.projectSettings.exportBuild, exportBuilds, IM_ARRAYSIZE(exportBuilds));
+#ifdef _WIN32
+        value_ui::Checkbox(LocalizedLabel("settings.gpu_textures").c_str(), &ctx.projectSettings.gpuTextures);
+        value_ui::Checkbox(LocalizedLabel("settings.asset_packs").c_str(), &ctx.projectSettings.assetPacks);
+#endif
 
         // Actions of the block: one full-width row (rule 4C).
         const bool canPlay = static_cast<bool>(ctx.playGame) && hasBuildScene &&

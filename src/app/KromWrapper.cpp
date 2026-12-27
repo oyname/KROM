@@ -1,3 +1,5 @@
+#include "platform/AssetMetrics.hpp"
+#include "platform/AssetFile.hpp"
 #include "krom.h"
 #include "KromAssetApi.hpp"
 #include "KromEngineSetup.hpp"
@@ -177,6 +179,9 @@ using engine::PathToUtf8;
 using engine::PathToGenericUtf8;
 
 namespace Krom {
+#ifdef KROM_APP_USE_WEB_PLATFORM
+namespace internal { void PollWebScenes(const SceneContext& ctx); }
+#endif
 
 namespace {
 
@@ -559,6 +564,10 @@ bool InitializeAssetPipeline(State& state)
         std::make_unique<engine::addons::gltf::GltfImporter>());
 #endif
     state.assetPipeline->SetAssetRoot(state.assetRoot);
+    // Standalone games load their project before Graphics creates the pipeline.
+#ifndef KROM_APP_USE_WEB_PLATFORM
+    state.assetPipeline->SetExportRoot({},state.projectSettings.gpuTextures);
+#endif
     // Prefab loading resolves model skeletons/animations and relative paths with it.
     engine::addons::prefab::SetPrefabAssetPipeline(state.assetPipeline.get());
     return true;
@@ -713,7 +722,12 @@ void SetAssetRoot(const std::filesystem::path& path)
         state.render.probeRuntime->SetAssetRoot(PathToUtf8(path));
 #endif
     if (state.assetPipeline)
+    {
         state.assetPipeline->SetAssetRoot(path);
+#ifndef KROM_APP_USE_WEB_PLATFORM
+        state.assetPipeline->SetExportRoot({},state.projectSettings.gpuTextures);
+#endif
+    }
 
     // Cache-Verzeichnis neben das Asset-Root legen, damit Editor und
     // Wrapper mit demselben Asset-Verzeichnis denselben Cache teilen.
@@ -1464,6 +1478,13 @@ int Run()
         }
 
         state.timing.BeginFrame();
+#ifdef KROM_APP_USE_WEB_PLATFORM
+        internal::PollWebScenes(MakeSceneContext(state));
+        const int measureScene = EM_ASM_INT({
+            return globalThis.kromMeasure ? globalThis.kromMeasure.next() : 0;
+        });
+        if (measureScene > 0) (void)LoadScene(measureScene);
+#endif
         state.platform->PumpEvents();
         const engine::platform::WindowEventState windowState = window->PumpEvents(*input);
 
@@ -1717,6 +1738,17 @@ int Run()
         // Between frames, like the editor (UpdateSurfaceCache).
         internal::TickGlobalIllumination(state.render, state.renderLoop.GetRenderSystem().GetGpuPassTimings());
 
+#ifdef _WIN32
+        if (engine::platform::metrics::enabled)
+        {
+            uint64_t bytes = 0;
+            state.assetRegistry.textures.ForEach([&](auto, const auto& texture) {
+                if (texture.gpuStatus.uploaded) bytes += texture.uploadedBytes;
+            });
+            auto& peak = engine::platform::metrics::peakTextureBytes;
+            peak = std::max(peak,bytes);
+        }
+#endif
         static uint32_t s_debugFrameCounter = 0u;
         if (s_debugFrameCounter < 5u)
         {
@@ -1816,6 +1848,7 @@ void Shutdown()
     state.renderLoop.Shutdown();
     // Last: the pool stops after everything that used it.
     state.jobSystem.Shutdown();
+    engine::platform::MountAssetPackages({}, {});
     state.platform.reset();
 }
 

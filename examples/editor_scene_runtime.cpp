@@ -1,3 +1,4 @@
+#include "platform/AssetMetrics.hpp"
 #include "krom.h"
 #include "core/PathUtf8.hpp"
 #include "core/Debug.hpp"
@@ -19,6 +20,13 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <psapi.h>
+#include <dxgi1_4.h>
+#include <fstream>
+#ifdef _MSC_VER
+#pragma comment(lib,"dxgi.lib")
+#pragma comment(lib,"psapi.lib")
+#endif
 #endif
 
 using engine::PathFromUtf8;
@@ -55,6 +63,7 @@ struct SceneLaunchConfig
     int sceneIndex = 1;
     bool editorLiveState = false;
     bool warmupShaders = false;
+    bool assetBenchmark = false;
 };
 
 int SelectBackend() noexcept
@@ -118,6 +127,11 @@ SceneLaunchConfig ResolveSceneLaunchConfig(int argc, char** argv)
             launch.editorLiveState = true;
             continue;
         }
+        if (arg == "--asset-benchmark")
+        {
+            launch.assetBenchmark = true;
+            continue;
+        }
         if (arg == "--warmup-shaders")
         {
             launch.warmupShaders = true;
@@ -137,6 +151,10 @@ int main(int argc, char** argv)
     engine::Debug::ResetMinLevelForBuild();
 
     const SceneLaunchConfig launch = ResolveSceneLaunchConfig(argc, argv);
+#ifdef _WIN32
+    engine::platform::metrics::enabled = launch.assetBenchmark;
+    const auto benchmarkStart = engine::platform::metrics::Clock::now();
+#endif
     // No console window: the log goes to logs/<exe name>.log next to the EXE.
     engine::InstallLogFileNextToExecutable();
     if (launch.warmupShaders)
@@ -176,6 +194,16 @@ int main(int argc, char** argv)
         config.height = 360u;
     }
 
+    if (launch.assetBenchmark)
+    {
+        config.visible = false;
+        config.audioDevice = false;
+        config.windowMode = engine::platform::WindowMode::Windowed;
+        config.presentMode = engine::platform::PresentMode::Unlimited;
+        config.useSystemResolution = false;
+        config.width = 960;
+        config.height = 540;
+    }
     if (!Krom::Graphics(config))
         return 1;
 
@@ -219,7 +247,8 @@ int main(int argc, char** argv)
             if (!Krom::GetMainCamera().IsValid())
                 (void)Krom::CreateCamera("__WarmupCamera");
         };
-        const int result = Krom::Run([&frame, &quietFrames, &sceneIndex, sceneCount, smallShadows, ensureCamera](float)
+        bool sceneError = false;
+        const int result = Krom::Run([&sceneError, &frame, &quietFrames, &sceneIndex, sceneCount, smallShadows, ensureCamera](float)
         {
             ++frame;
             quietFrames = Krom::ShaderCompilesPending() ? 0 : quietFrames + 1;
@@ -229,6 +258,7 @@ int main(int argc, char** argv)
             quietFrames = 0;
             if (++sceneIndex > sceneCount || !Krom::LoadScene(sceneIndex).IsValid())
             {
+                sceneError = sceneIndex <= sceneCount;
                 Krom::Quit();
                 return;
             }
@@ -241,8 +271,104 @@ int main(int argc, char** argv)
         // error): Shutdown waits for them before the engine state goes away.
         // Leaving that to static destruction let a worker hang the process.
         Krom::Shutdown();
-        return result;
+        return sceneError ? 2 : result;
     }
+
+#ifdef _WIN32
+    if (launch.assetBenchmark)
+    {
+        namespace m = engine::platform::metrics;
+        const int count = Krom::GetSceneCount();
+        int index = firstScene;
+        int settled = 0;
+        bool failed = count < 2;
+        uint64_t peakLocal = 0;
+        bool haveLocal = false;
+        IDXGIFactory1* factory = nullptr;
+        std::vector<IDXGIAdapter3*> adapters;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        {
+            IDXGIAdapter1* base = nullptr;
+            for (UINT n = 0; SUCCEEDED(factory->EnumAdapters1(n,&base)); ++n)
+            {
+                IDXGIAdapter3* adapter = nullptr;
+                if (SUCCEEDED(base->QueryInterface(IID_PPV_ARGS(&adapter)))) adapters.push_back(adapter);
+                base->Release();
+            }
+            factory->Release();
+        }
+        std::vector<double> loads,ready,frames;
+        auto previous = benchmarkStart, start = benchmarkStart;
+        bool loading = true;
+        int ticks = 0;
+        const int result = Krom::Run([&](float) {
+            if (failed || ++ticks > 36000) { failed = true; Krom::Quit(); return; }
+            const auto now = m::Clock::now();
+            auto elapsed = [now](auto from) { return std::chrono::duration<double,std::milli>(now-from).count(); };
+            // The second tick observes the first frame submitted to the swapchain.
+            if (ticks > 1 && loading)
+            {
+                loads.push_back(elapsed(start));
+                loading = false;
+                uint64_t local = 0;
+                for (auto* adapter : adapters)
+                {
+                    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+                    if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)))
+                    {
+                        local += info.CurrentUsage;
+                        haveLocal = true;
+                    }
+                }
+                peakLocal = std::max(peakLocal,local);
+            }
+            else if (!loading)
+            {
+                if (Krom::ShaderCompilesPending())
+                {
+                    // A late variant invalidates only this scene's samples.
+                    frames.resize((loads.size()-1)*120);
+                    ready.resize(loads.size()-1);
+                    settled = 0;
+                }
+                else if (++settled == 5) ready.push_back(elapsed(start));
+                else if (settled > 5) frames.push_back(elapsed(previous));
+            }
+            previous = now;
+            if (settled < 125) return;
+            if (loads.size() == 11) { Krom::Quit(); return; }
+            index = index%count+1;
+            start = m::Clock::now();
+            loading = true;
+            settled = 0;
+            if (!Krom::LoadScene(index).IsValid()) failed = true;
+        });
+        Krom::Shutdown();
+        for (auto* adapter : adapters) adapter->Release();
+        if (failed || result || loads.size()!=11 || frames.size()!=1320) return 3;
+        PROCESS_MEMORY_COUNTERS memory{};
+        const bool ram = GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof memory) != 0;
+        std::ofstream out("asset-measurements.json");
+        auto array = [&](const char* name, const std::vector<double>& values) {
+            out << '"' << name << "\":[";
+            for (size_t i = 0; i < values.size(); ++i) out << (i ? "," : "") << values[i];
+            out << "],";
+        };
+        out << "{\"width\":960,\"height\":540,\"windowed\":true,\"visible\":false,"
+               "\"audioDevice\":false,\"presentMode\":\"Unlimited\",";
+        array("loadMs",loads);
+        array("shaderReadyMs",ready);
+        array("frameMs",frames);
+        array("readMs",m::reads);
+        out << "\"decodeCpuMs\":" << double(m::decodeCpu100ns.load())/10000.0
+            << ",\"textureUploadBytes\":" << m::textureUploads.load()
+            << ",\"peakTexturePayloadBytes\":" << m::peakTextureBytes
+            << ",\"peakWorkingSetBytes\":" << (ram ? std::to_string(memory.PeakWorkingSetSize) : "null")
+            << ",\"sampledLocalVideoBytes\":" << (haveLocal ? std::to_string(peakLocal) : "null") << "}\n";
+        out.close();
+        return out ? 0 : 4;
+    }
+#endif
 
     const int result = Krom::Run([](float)
     {

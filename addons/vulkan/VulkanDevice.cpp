@@ -806,6 +806,9 @@ namespace engine::renderer::vulkan {
         dynamicRendering.pNext = &descriptorIndexing;
 
         VkPhysicalDeviceFeatures enabledFeatures{};
+        VkPhysicalDeviceFeatures supportedBC{};
+        vkGetPhysicalDeviceFeatures(m_physicalDevice, &supportedBC);
+        enabledFeatures.textureCompressionBC = supportedBC.textureCompressionBC;
         enabledFeatures.samplerAnisotropy = m_samplerAnisotropySupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.depthClamp = m_depthClampSupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.fillModeNonSolid = m_wireframeSupported ? VK_TRUE : VK_FALSE;
@@ -3843,6 +3846,14 @@ namespace engine::renderer::vulkan {
         VkFormatProperties props{};
         vkGetPhysicalDeviceFormatProperties(m_physicalDevice, vkFormat, &props);
         const VkFormatFeatureFlags optimal = props.optimalTilingFeatures;
+        if (format == Format::BC5_UNORM || format == Format::BC7_UNORM || format == Format::BC7_UNORM_SRGB)
+        {
+            VkPhysicalDeviceFeatures features{};
+            vkGetPhysicalDeviceFeatures(m_physicalDevice, &features);
+            constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+            if (!features.textureCompressionBC || (optimal & required) != required) return false;
+        }
 
         if (HasFlag(usage, ResourceUsage::ShaderResource) && (optimal & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0u)
             return false;

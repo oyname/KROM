@@ -5,6 +5,8 @@
 #include "assets/KMeshSerializer.hpp"
 #include "assets/KMeshFormat.hpp"
 #include "assets/TextureImporter.hpp"
+#include "assets/PreparedTexture.hpp"
+#include "renderer/TextureFormatUtils.hpp"
 #include "assets/VertexLayoutBridge.hpp"
 #include "platform/StdFilesystem.hpp"
 #include "jobs/JobSystem.hpp"
@@ -274,6 +276,89 @@ void TestTextureMipChainMatchesPerChannelReference(test::TestContext& ctx)
 }
 
 } // namespace
+
+static void TestPreparedTextures(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace bc = engine::assets::prepared;
+    using namespace engine::renderer;
+    for (auto fmt : {Format::BC5_UNORM, Format::BC7_UNORM, Format::BC7_UNORM_SRGB})
+    {
+        const auto odd=ComputeTextureUploadLayout(fmt,9,7);
+        CHECK_EQ(ctx,odd.rowPitch,48u);
+        CHECK_EQ(ctx,odd.byteSize,96u);
+        CHECK_EQ(ctx,ComputeTextureUploadLayout(fmt,3,5).byteSize,32u);
+        CHECK_EQ(ctx,ComputeTextureUploadLayout(fmt,1,1).byteSize,16u);
+    }
+    struct Device : null_backend::NullDevice
+    {
+        bool supported=true, failCreate=false;
+        Format format{};
+        std::vector<size_t> uploaded;
+        bool SupportsTextureFormat(Format f, ResourceUsage) const override
+        {
+            return supported || f!=Format::BC5_UNORM;
+        }
+        TextureHandle CreateTexture(const TextureDesc& d) override
+        {
+            if (failCreate && d.format==Format::BC5_UNORM) return {};
+            format=d.format;
+            return NullDevice::CreateTexture(d);
+        }
+        void UploadTextureData(TextureHandle,const void*,size_t bytes,uint32_t,uint32_t) override
+        {
+            uploaded.push_back(bytes);
+        }
+    };
+    const auto root=fs::temp_directory_path()/("krom_bc_"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    for (int mode=0;mode<5;++mode)
+    {
+        AssetRegistry registry;
+        Device device;
+        CHECK(ctx,device.Initialize({}));
+        device.supported=mode!=1;
+        device.failCreate=mode==2;
+        AssetPipeline pipeline(registry,&device);
+        pipeline.SetAssetRoot(root);
+        pipeline.SetExportRoot({},mode!=4);
+        auto image=std::make_unique<TextureAsset>();
+        image->width=image->height=8;
+        image->mipLevels=4;
+        image->format=TextureFormat::RGBA8_UNORM;
+        image->metadata.colorSpace=ColorSpace::Linear;
+        image->metadata.normalEncoding=NormalEncoding::RGB;
+        image->loadRole=TextureLoadRole::NormalMap;
+        image->state=AssetState::Loaded;
+        image->gpuStatus.dirty=true;
+        image->pixelData.assign(340,128);
+        bc::Header header{};
+        header.width=header.height=8;
+        header.role=bc::Normal;
+        header.levels=4;
+        header.sourceCrc=bc::Checksum({image->pixelData.data(),256});
+        std::vector<uint8_t> bytes(112,127);
+        header.payloadCrc=bc::Checksum(bytes);
+        if (mode==3) bytes[0]^=1;
+        {
+            std::ofstream out(root/"normal.png.normal.kbc",std::ios::binary);
+            out.write(reinterpret_cast<const char*>(&header),sizeof header);
+            out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        }
+        const auto handle=registry.GetOrAddTexture("normal.png",std::move(image));
+        pipeline.UploadPendingGpuAssets();
+        const auto gpu=pipeline.GetGpuTexture(handle);
+        CHECK_VALID(ctx,gpu);
+        CHECK_EQ(ctx,registry.IsGpuNormalBC5(gpu),mode==0);
+        CHECK_EQ(ctx,device.format,mode==0?Format::BC5_UNORM:Format::RGBA8_UNORM);
+        const std::vector<size_t> compressed{64,16,16,16},original{256,64,16,4};
+        CHECK(ctx,device.uploaded==(mode==0?compressed:original));
+        CHECK_EQ(ctx,registry.textures.Get(handle)->pixelData.size(),340u);
+    }
+    fs::remove(root/"normal.png.normal.kbc");
+    fs::remove(root);
+}
 
 static void TestAssetPipelineLoadAndReload(test::TestContext& ctx)
 {
@@ -1540,7 +1625,8 @@ static void TestMeshBoundsCacheFollowsGeometryChanges(test::TestContext& ctx)
 int RunAssetsCollisionTests()
 {
     test::TestSuite suite("AssetsCollision");
-    suite.Add("AssetPipelineLoadAndReload", TestAssetPipelineLoadAndReload)
+    suite.Add("Prepared texture layouts and fallback", TestPreparedTextures)
+        .Add("AssetPipelineLoadAndReload", TestAssetPipelineLoadAndReload)
         .Add("Texture mip chain matches the per-channel reference", TestTextureMipChainMatchesPerChannelReference)
         .Add("HDR texture half conversion matches the reference", TestHdrTextureHalfConversionMatchesReference)
         .Add("Shader caches build through the pool", TestShaderCachesBuildThroughPool)

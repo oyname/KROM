@@ -1,3 +1,4 @@
+#include "platform/AssetFile.hpp"
 #include "KromAssetApi.hpp"
 #include <utility>
 #include "KromEntityApi.hpp"
@@ -101,7 +102,7 @@ static std::filesystem::path ResolveAssetPath(const engine::assets::AssetPipelin
 static bool IsRegularFile(const std::filesystem::path& path)
 {
     std::error_code ec;
-    return std::filesystem::is_regular_file(path, ec);
+    return engine::platform::IsAssetFile(path, ec);
 }
 
 static void LogFileNotFound(const engine::assets::AssetPipeline& assetPipeline, const char* path, const char* caller)

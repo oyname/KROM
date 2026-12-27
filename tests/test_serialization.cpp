@@ -484,6 +484,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
 {
     std::string error;
     const auto legacy = ReadProjectSettings(JsonParser::Parse(R"({"name":"Legacy"})", error));
+    CHECK_EQ(ctx, legacy.assetPacks, false);
+    CHECK_EQ(ctx, legacy.gpuTextures, false);
     CHECK(ctx, error.empty());
     CHECK_EQ(ctx, legacy.width, 1280);
     CHECK_EQ(ctx, legacy.uiReferenceWidth, 1920);
@@ -517,6 +519,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.presentMode = platform::PresentMode::VSync;
     settings.testBuild = 2;
     settings.exportBuild = 1;
+    settings.assetPacks = true;
+    settings.gpuTextures = true;
     settings.uiReferenceWidth = 1080;
     settings.uiReferenceHeight = 1920;
     settings.gravity.y = -3.5f;
@@ -654,6 +658,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.presentMode, settings.presentMode);
     CHECK_EQ(ctx, result.testBuild, settings.testBuild);
     CHECK_EQ(ctx, result.exportBuild, settings.exportBuild);
+    CHECK_EQ(ctx, result.assetPacks, settings.assetPacks);
+    CHECK_EQ(ctx, result.gpuTextures, settings.gpuTextures);
     CHECK_EQ(ctx, result.uiReferenceWidth, settings.uiReferenceWidth);
     CHECK_EQ(ctx, result.uiReferenceHeight, settings.uiReferenceHeight);
     CHECK_EQ(ctx, result.gravity.y, settings.gravity.y);
