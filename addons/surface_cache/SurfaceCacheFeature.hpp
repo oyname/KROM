@@ -18,6 +18,10 @@
 
 namespace engine::renderer::addons::surface_cache {
 
+inline constexpr const char* kShaderExperiments[] = {
+    "KROM_OPT_GI_TRACE", "KROM_OPT_SURFACE_CACHE", "KROM_OPT_REUSE_DIRECT", "KROM_OPT_SUN_BLOCKER", "KROM_OPT_SKIP_SKY"
+};
+
 std::unique_ptr<IEngineFeature> CreateSurfaceCacheFeature(std::shared_ptr<SurfaceCacheGpuResources>* outResources,
     std::shared_ptr<scene_bvh::SceneBvhResources> scene = {});
 

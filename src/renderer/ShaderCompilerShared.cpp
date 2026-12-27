@@ -31,6 +31,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -403,6 +404,7 @@ struct CompilerPaths
 {
     std::filesystem::path shaderCacheDir;
     std::filesystem::path engineAssetDir;
+    std::map<assets::ShaderTargetProfile, std::vector<std::string>> sourceDefines;
 };
 
 static std::mutex g_compilerPathsMutex;
@@ -1145,22 +1147,13 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
         SetError(outError, "shader asset has neither source nor bytecode");
         return false;
     }
-    // Keep diagnostic shader variants separate in both cache keys. Only
-    // invalidate shaders that include the relevant opt-in code.
-    if (target == assets::ShaderTargetProfile::Vulkan_SPIRV ||
-        target == assets::ShaderTargetProfile::DirectX11_SM5)
+    const auto& byTarget = t_compilePaths->sourceDefines;
+    if (const auto it = byTarget.find(target); it != byTarget.end())
     {
-        for (const char* name : { "KROM_OPT_GI_TRACE", "KROM_OPT_CASCADES",
-                                  "KROM_OPT_BVH_ACCESS", "KROM_OPT_SURFACE_CACHE",
-                                  "KROM_OPT_REUSE_DIRECT", "KROM_OPT_SUN_BLOCKER",
-                                  "KROM_OPT_SKIP_SKY", "KROM_OPT_RC_STABLE",
-                                  "KROM_OPT_BVH_TRIANGLE" })
-        {
-            const char* value = std::getenv(name);
-            if (value && std::string_view(value) == "1" &&
-                bundle.preprocessedSource.find(name) != std::string::npos)
-                defines.emplace_back(name);
-        }
+        for (const auto& name : it->second)
+            if (!name.empty() && bundle.preprocessedSource.find(name) != std::string::npos &&
+                std::find(defines.begin(), defines.end(), name) == defines.end())
+                defines.push_back(name);
     }
     outCompiled = {};
     outCompiled.target             = target;
@@ -1273,6 +1266,16 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
 } // namespace engine::renderer::internal
 
 namespace engine::renderer {
+void ShaderCompiler::SetSourceDefines(assets::ShaderTargetProfile target, std::vector<std::string> names)
+{
+    internal::ChangeCompilerPaths([&](internal::CompilerPaths& config) {
+        if (names.empty())
+            config.sourceDefines.erase(target);
+        else
+            config.sourceDefines[target] = std::move(names);
+    });
+}
+
 void ShaderCompiler::SetCacheDirectory(const std::filesystem::path& dir) noexcept
 {
     internal::ChangeCompilerPaths([&](internal::CompilerPaths& paths) { paths.shaderCacheDir = dir; });

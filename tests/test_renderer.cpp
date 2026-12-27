@@ -11306,6 +11306,49 @@ static void TestShaderCompilerPathsWhileCompiling(test::TestContext& ctx)
     fs::remove_all(root, ec);
 }
 
+static void TestSourceDefineCache(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("krom_source_defines_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    std::ofstream(root / "feature.hlsl") <<
+        "#ifdef TEST_OPTION\n#define COLOR 1.0f\n#else\n#define COLOR 0.0f\n#endif\n";
+    std::ofstream(root / "shader.hlsl") <<
+        "#include \"feature.hlsl\"\nfloat4 main() : SV_Target0 { return COLOR; }\n";
+    assets::ShaderAsset shader{};
+    shader.debugName = "source_defines.ps";
+    shader.stage = assets::ShaderStage::Fragment;
+    shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    shader.entryPoint = "main";
+    shader.resolvedPath = PathToUtf8(root / "shader.hlsl");
+    const auto previous = ShaderCompiler::GetCacheDirectory();
+    ShaderCompiler::SetCacheDirectory(root / "cache");
+    for (const auto target : test::kShaderTargets)
+    {
+        if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && FindShaderTool(ShaderTool::Dxc).path.empty())
+            continue;
+        assets::CompiledShaderArtifact base{}, variant{}, cached{};
+        const auto load = [&] {
+            return ShaderCompiler::LoadCachedVariant(shader, target, ShaderVariantFlag::None, cached);
+        };
+        CHECK(ctx, ShaderCompiler::CompileForTarget(shader, target, base));
+        ShaderCompiler::SetSourceDefines(target, {"UNUSED_OPTION"});
+        CHECK(ctx, load() && cached.cacheKey == base.cacheKey);
+        ShaderCompiler::SetSourceDefines(target, {"TEST_OPTION", "TEST_OPTION"});
+        CHECK(ctx, !load());
+        CHECK(ctx, ShaderCompiler::CompileForTarget(shader, target, variant));
+        CHECK(ctx, variant.cacheKey != base.cacheKey && variant.bytecode != base.bytecode);
+        CHECK(ctx, std::count(variant.defines.begin(), variant.defines.end(), "TEST_OPTION") == 1);
+        CHECK(ctx, load() && cached.cacheKey == variant.cacheKey);
+        ShaderCompiler::SetSourceDefines(target, {});
+        CHECK(ctx, load() && cached.cacheKey == base.cacheKey);
+    }
+    ShaderCompiler::SetCacheDirectory(previous);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 // Several workers compile the same new shader at once: all of them get it, and
 // afterwards the cache holds one whole file and no temporary ones.
 static void TestShaderCacheWrittenByManyWorkers(test::TestContext& ctx)
@@ -11776,6 +11819,7 @@ int RunRendererTests()
         .Add("Shader compiler folders change while shaders compile", TestShaderCompilerPathsWhileCompiling)
         .Add("Vulkan: GPU work counts as finished only when confirmed", TestVulkanIdleWaitNeedsConfirmation)
         .Add("Vulkan: direct and deferred swapchain submissions", TestVulkanSwapchainSubmissionSync)
+        .Add("Source defines and shader cache isolation", TestSourceDefineCache)
         .Add("Shader cache written by several workers at once", TestShaderCacheWrittenByManyWorkers)
         .Add("Failed uploads of the frame constants stop the frame", TestFrameUploadStageReportsFailedUploads)
         .Add("Transient target that cannot be created releases the others", TestTransientTargetFailureReleasesAll)

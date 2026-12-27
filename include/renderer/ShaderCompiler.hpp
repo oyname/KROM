@@ -4,6 +4,7 @@
 #include "renderer/ShaderContract.hpp"
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace engine::renderer {
 
@@ -20,6 +21,10 @@ public:
     // Override the engine include directory for file-backed and embedded HLSL.
     // By default, look for assets beside the executable or in the working directory.
     static void SetEngineAssetDirectory(const std::filesystem::path& dir) noexcept;
+
+    // Replace host defines for a target. Only shaders mentioning the name
+    // after include expansion get a distinct artifact and logical cache key.
+    static void SetSourceDefines(assets::ShaderTargetProfile target, std::vector<std::string> names);
 
     [[nodiscard]] static assets::ShaderTargetProfile ResolveTargetProfile(const IDevice& device);
     [[nodiscard]] static ShaderTargetApi ResolveTargetApi(const IDevice& device);

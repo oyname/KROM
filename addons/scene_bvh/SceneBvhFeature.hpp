@@ -14,6 +14,10 @@ namespace engine::renderer { struct SceneExtractionContext; }
 
 namespace engine::renderer::addons::scene_bvh {
 
+inline constexpr const char* kShaderExperiments[] = {
+    "KROM_OPT_BVH_ACCESS", "KROM_OPT_BVH_TRIANGLE"
+};
+
 // The scene BVH of one world on the GPU.
 struct SceneBvhGpu
 {

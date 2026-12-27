@@ -14,6 +14,9 @@
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "renderer/RenderSystem.hpp"
+#include "renderer/ShaderCompiler.hpp"
+#include <cstdlib>
+#include <string_view>
 
 namespace engine::app {
 
@@ -29,6 +32,28 @@ struct StandardRenderResources
     std::shared_ptr<addons::probes::ProbeRuntime>& probes;
 };
 
+// Configure all consumers of shared shader includes, including Forward+ and SSR.
+inline void ConfigureRenderShaderExperiments()
+{
+    std::vector<std::string> defines;
+    [[maybe_unused]] const auto collect = [&](const auto& names) {
+        for (const char* name : names)
+            if (const char* value = std::getenv(name); value && std::string_view(value) == "1")
+                defines.emplace_back(name);
+    };
+#ifndef KROM_NO_SCENE_BVH
+    collect(renderer::addons::scene_bvh::kShaderExperiments);
+#endif
+#ifndef KROM_NO_SURFACE_CACHE
+    collect(renderer::addons::surface_cache::kShaderExperiments);
+#endif
+#ifndef KROM_NO_RADIANCE_CASCADES
+    collect(renderer::addons::radiance_cascades::kShaderExperiments);
+#endif
+    renderer::ShaderCompiler::SetSourceDefines(assets::ShaderTargetProfile::Vulkan_SPIRV, defines);
+    renderer::ShaderCompiler::SetSourceDefines(assets::ShaderTargetProfile::DirectX11_SM5, std::move(defines));
+}
+
 inline bool RegisterStandardRenderFeatures(renderer::RenderSystem& system,
                                            renderer::addons::forward::ForwardFeatureConfig forward,
                                            addons::shadow::ShadowFeatureConfig shadow,
@@ -36,6 +61,7 @@ inline bool RegisterStandardRenderFeatures(renderer::RenderSystem& system,
                                            bool gtao, bool contacts, bool gi)
 {
     namespace features = renderer::addons;
+    ConfigureRenderShaderExperiments();
 #ifndef KROM_NO_SCENE_BVH
     resources.scene = std::make_shared<features::scene_bvh::SceneBvhResources>();
     shadow.sceneBvh = resources.scene;
