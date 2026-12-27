@@ -2013,6 +2013,7 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         const auto providerLabel = [](const std::string& id) -> const char* {
             if (id == "screen_probes") return "Screen Probes";
             if (id == "cascades") return "Radiance Cascades";
+            if (id == "ddgi") return "DDGI (experimental)";
             return id.c_str();
         };
         if (ImGui::BeginCombo(Translate("gi.provider"), providerLabel(rendering.giGather)))

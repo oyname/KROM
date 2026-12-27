@@ -30,7 +30,7 @@ function(krom_check_addon_links)
                 if(target IN_LIST core AND link IN_LIST addons)
                     message(FATAL_ERROR "Core target ${target} links add-on ${link}")
                 endif()
-                if(target MATCHES "^engine_(gtao|contact_shadow|hiz|outline|probes|radiance_cascades|ssr|surface_cache)$"
+                if(target MATCHES "^engine_(ddgi|gtao|contact_shadow|hiz|outline|probes|radiance_cascades|ssr|surface_cache)$"
                    AND link STREQUAL "engine_forward")
                     message(FATAL_ERROR "${target} must use shared frame contracts")
                 endif()

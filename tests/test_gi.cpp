@@ -31,6 +31,9 @@
 #include "renderer/ShaderRuntime.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheGather.hpp"
+#ifdef KROM_TESTS_HAVE_DDGI
+#include "addons/ddgi/DdgiFeature.hpp"
+#endif
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameTypes.hpp"
 #include "renderer/RenderSceneSnapshot.hpp"
@@ -702,6 +705,10 @@ void TestGatherRegistration(test::TestContext& ctx)
     struct Provider final : sc::ISurfaceCacheGather
     {
         bool ready = true;
+        bool enabled = false;
+        int resets = 0;
+        void SetEnabled(bool value) override { enabled = value; }
+        void ResetHistory() override { ++resets; }
         bool IsActive() const noexcept override { return ready; }
         void BuildGather(const PassBuildContext&, const std::string&) const override {}
     };
@@ -724,7 +731,15 @@ void TestGatherRegistration(test::TestContext& ctx)
     CHECK(ctx, cache.GatherIds() == (std::vector<std::string>{"screen_probes", "first", "second"}));
     cache.RequestGather("first");
     CHECK(ctx, view->historyValid);
+    cache.settings.enabled = cache.settings.apply = cache.supported = true;
+    cache.TickGather();
+    CHECK(ctx, first->enabled);
+    const auto revision = cache.GatherRevision();
     cache.RequestGather("second");
+    CHECK(ctx, !first->enabled && cache.GatherRevision() != revision);
+    CHECK(ctx, second->resets == 1);
+    cache.TickGather();
+    CHECK(ctx, second->enabled);
     CHECK(ctx, !view->historyValid);
     second->ready = false;
     CHECK(ctx, !sc::ExternalGatherActive(cache));
@@ -3149,10 +3164,22 @@ void TestSharedSceneBvh(test::TestContext& ctx)
     CHECK(ctx, features.AddFeature(engine::renderer::addons::surface_cache::CreateSurfaceCacheFeature(&cache, shared)));
     CHECK(ctx, features.AddFeature(sb::CreateSceneBvhFeature(shared)));
     CHECK(ctx, features.AddFeature(engine::renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(cache, nullptr)));
+#ifdef KROM_TESTS_HAVE_DDGI
+    CHECK(ctx, features.AddFeature(engine::renderer::addons::ddgi::CreateDdgiFeature(cache)));
+    cache->RequestGather("ddgi");
+#endif
     CHECK(ctx, features.GetFeatures().front()->GetDependencies() ==
                std::vector<FeatureID>{FeatureID::FromString("krom-scene-bvh")});
     CHECK(ctx, features.InitializeAll(FeatureInitializationContext{device, runtime}));
     CHECK(ctx, cache->SelectedGather() != nullptr);
+#ifdef KROM_TESTS_HAVE_DDGI
+    CHECK(ctx, cache->SelectedGatherId() == "ddgi");
+    CHECK(ctx, !cache->SelectedGather()->IsActive());
+    cache->RequestGather("screen_probes");
+    CHECK(ctx, !cache->SelectedGather());
+    cache->RequestGather("cascades");
+    CHECK(ctx, cache->SelectedGatherId() == "cascades");
+#endif
     cache->settings.enabled = false;
     shared->RegisterUser(sb::User::Debug, [] { return true; });
     const auto extract = [&] {
@@ -3212,6 +3239,7 @@ void TestSharedSceneBvh(test::TestContext& ctx)
     }
     features.ShutdownAll(FeatureShutdownContext{});
     CHECK(ctx, !cache->SelectedGather());
+    CHECK(ctx, cache->GatherIds().size() == 1u);
     CHECK_EQ(ctx, shared->WorldCount(), 0u);
     device.Shutdown();
 }
@@ -3289,6 +3317,12 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "scene_far_shadow_ms.ps", "#define SC_APPLY_MSAA 1\n#include \"surface_cache_far_shadow.hlsl\"\n", assets::ShaderStage::Fragment },
         { "scene_bvh_skin.cs", renderer::addons::scene_bvh::kSkinnedBvhSkinCs, assets::ShaderStage::Compute },
         { "scene_bvh_refit.cs", renderer::addons::scene_bvh::kSkinnedBvhRefitCs, assets::ShaderStage::Compute },
+#ifdef KROM_TESTS_HAVE_DDGI
+        { "ddgi_init.cs", "#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_update.cs", "#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi.ps", "#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_ms.ps", "#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+#endif
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },
         { "surface_cache_fullscreen.vs", sc::kFullscreenVsHlsl, assets::ShaderStage::Vertex },

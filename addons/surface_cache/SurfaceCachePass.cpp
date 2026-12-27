@@ -1443,7 +1443,7 @@ uint64_t SurfaceCacheStructureRevision(const SurfaceCacheGpuResources& res) noex
     if (res.settings.farShadows)
         revision |= 64u;
     if (ExternalGatherActive(res))
-        revision |= 128u;
+        revision |= 128u | (res.GatherRevision() << 8u);
     return revision;
 }
 

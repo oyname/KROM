@@ -2,6 +2,9 @@
 // Composition belongs to the hosts. Editor overlays and project settings stay
 // in their respective hosts, while shared GPU resources are wired here once.
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
+#ifndef KROM_NO_DDGI
+#include "addons/ddgi/DdgiFeature.hpp"
+#endif
 #include "addons/forward/ForwardFeature.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/lighting/LightingFeature.hpp"
@@ -103,6 +106,10 @@ inline bool RegisterStandardRenderFeatures(renderer::RenderSystem& system,
 #ifndef KROM_NO_RADIANCE_CASCADES
     if (gi && resources.cache && !system.RegisterFeature(features::radiance_cascades::CreateRadianceCascadesFeature(
             resources.cache, &resources.cascades)))
+        return false;
+#endif
+#ifndef KROM_NO_DDGI
+    if (gi && resources.cache && !system.RegisterFeature(features::ddgi::CreateDdgiFeature(resources.cache)))
         return false;
 #endif
 #ifndef KROM_NO_HIZ

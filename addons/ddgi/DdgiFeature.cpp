@@ -1,0 +1,242 @@
+#include "DdgiFeature.hpp"
+#include "addons/surface_cache/Bindings.hpp"
+#include "addons/surface_cache/SurfaceCacheGather.hpp"
+#include "addons/surface_cache/SurfaceCachePass.hpp"
+#include "core/Debug.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
+#include "renderer/RenderRuntimeFrameBindings.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include <algorithm>
+#include <array>
+
+namespace engine::renderer::addons::ddgi {
+namespace {
+namespace sc = surface_cache;
+constexpr uint32_t kProbes = 16 * 8 * 16;
+constexpr uint32_t kProbeSlot = 6;
+constexpr uint32_t kLobes = 6;
+
+struct View
+{
+    std::weak_ptr<sc::SurfaceCacheViewState> owner;
+    BufferHandle buffers[2]{};
+    uint32_t index = 0;
+    bool valid = false;
+};
+
+// One grid per output. A recycled view starts without history. Both buffers
+// are written in full, including the world-space key for each ring slot.
+struct State
+{
+    std::weak_ptr<sc::SurfaceCacheGpuResources> cache;
+    IDevice* device = nullptr;
+    ShaderHandle vs{}, cs[2]{}, ps[2]{};
+    PipelineHandle trace[2]{}, output[2]{};
+    std::array<View, 2> views{};
+    bool ready = false;
+    bool failed = false;
+
+    void Release()
+    {
+        ready = false;
+        if (!device) return;
+        for (auto& view : views)
+        {
+            for (auto b : view.buffers)
+                if (b.IsValid()) device->DestroyBuffer(b);
+            view = {};
+        }
+        for (auto& list : {trace, output})
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                if (list[i].IsValid()) device->DestroyPipeline(list[i]);
+                list[i] = {};
+            }
+        for (auto& list : {cs, ps})
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                if (list[i].IsValid()) device->DestroyShader(list[i]);
+                list[i] = {};
+            }
+        if (vs.IsValid()) device->DestroyShader(vs);
+        vs = {};
+    }
+
+    bool Create()
+    {
+        using Stage = assets::ShaderStage;
+        vs = sc::CompileSurfaceCacheShader(*device, Stage::Vertex, sc::kFullscreenVsHlsl, "ddgi.vs");
+        if (!vs.IsValid()) return false;
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            const char* compute = i ? "ddgi_update.cs" : "ddgi_init.cs";
+            const char* fragment = i ? "ddgi_ms.ps" : "ddgi.ps";
+            cs[i] = sc::CompileSurfaceCacheShader(*device, Stage::Compute,
+                i ? "#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n"
+                  : "#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", compute);
+            ps[i] = sc::CompileSurfaceCacheShader(*device, Stage::Fragment,
+                i ? "#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n" : "#include \"ddgi.hlsl\"\n", fragment);
+            if (!cs[i].IsValid() || !ps[i].IsValid()) return false;
+            trace[i] = sc::CreateSurfaceCacheCompute(*device, cs[i], compute);
+            output[i] = sc::CreateSurfaceCacheFullscreen(*device, vs, ps[i], fragment, Format::RGBA32_FLOAT);
+            if (!trace[i].IsValid() || !output[i].IsValid()) return false;
+        }
+        BufferDesc desc{};
+        desc.stride = 16;
+        desc.byteSize = kProbes * (2 * kLobes + 1) * desc.stride;
+        desc.type = BufferType::Structured;
+        desc.usage = ResourceUsage::ShaderResource | ResourceUsage::UnorderedAccess;
+        desc.access = MemoryAccess::GpuOnly;
+        desc.initialState = ResourceState::ShaderRead;
+        desc.debugName = "DDGI_Field";
+        for (auto& view : views)
+            for (auto& b : view.buffers)
+            {
+                b = device->CreateBuffer(desc);
+                if (!b.IsValid()) return false;
+            }
+        Debug::Log("DDGI: ready, %u probes, 32 rays per probe", kProbes);
+        return true;
+    }
+
+    View& ForView(const std::shared_ptr<sc::SurfaceCacheViewState>& owner)
+    {
+        for (auto& view : views)
+            if (view.owner.lock() == owner) return view;
+        auto& view = views[0].owner.expired() ? views[0] : views[1];
+        view.owner = owner;
+        view.valid = false;
+        return view;
+    }
+
+    void Execute(const rendergraph::RGExecContext& ec, const FrameGraphRuntimeBindings& bindings,
+                 uint32_t w, uint32_t h, bool msaa, bool update)
+    {
+        auto res = cache.lock();
+        const auto* frame = bindings.scene.frameData.GetFrameData<sc::SurfaceCacheFrameData>();
+        if (!ready || !res || !ec.cmd || !ec.device || !bindings.resources.perFrameCB.IsValid() ||
+            !frame || !frame->world || !frame->world->grid.ready || !frame->view || !frame->view->currentKnown)
+            return;
+        auto& view = ForView(frame->view);
+        auto& cmd = *ec.cmd;
+        const auto stage = update ? ShaderStageMask::Compute : ShaderStageMask::Fragment;
+        if (update)
+        {
+            const bool history = view.valid && frame->world->grid.frame > 1;
+            view.valid = false;
+            cmd.SetPipeline(trace[history]);
+            if (!sc::BindSurfaceCacheForTracing(ec, *res, bindings, *frame->world, stage, w, h, true)) return;
+            const auto next = view.buffers[view.index ^ 1u];
+            cmd.TransitionResource(next, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
+            cmd.SetUnorderedAccess(0, next, stage);
+            if (history) cmd.SetShaderResource(kProbeSlot, view.buffers[view.index], stage);
+            const auto part = ec.BeginGpuPart();
+            cmd.Dispatch(kProbes, 1, 1);
+            ec.EndGpuPart("DDGI trace", part);
+            cmd.SetUnorderedAccess(0, BufferHandle::Invalid(), stage);
+            cmd.TransitionResource(next, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
+            view.index ^= 1u;
+            view.valid = true;
+        }
+        else
+        {
+            const auto depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameResources::OpaqueDepth);
+            if (!view.valid || !depth.IsValid()) return;
+            cmd.SetPipeline(output[msaa]);
+            if (!sc::BindSurfaceCacheForTracing(ec, *res, bindings, *frame->world, stage, w, h, false)) return;
+            cmd.SetShaderResource(kProbeSlot, view.buffers[view.index], stage);
+            cmd.SetShaderResource(TexSlots::PassSRV0, depth, stage);
+            cmd.Draw(3, 1, 0, 0);
+            cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), stage);
+        }
+        cmd.SetShaderResource(kProbeSlot, BufferHandle::Invalid(), stage);
+        sc::UnbindSurfaceCacheForTracing(ec, stage, update);
+    }
+};
+
+class Gather final : public sc::ISurfaceCacheGather
+{
+public:
+    std::shared_ptr<State> state = std::make_shared<State>();
+    bool IsActive() const noexcept override { return state->ready; }
+    float ProbeReach() const noexcept override { return 6.f; }
+    void ResetHistory() override { for (auto& v : state->views) v.valid = false; }
+    void SetEnabled(bool enabled) override
+    {
+        if (!enabled)
+        {
+            if (state->ready) state->Release();
+            state->failed = false;
+        }
+        else if (state->device && !state->failed && !state->ready)
+        {
+            state->ready = state->Create();
+            if (!state->ready)
+            {
+                state->Release();
+                state->failed = true;
+                Debug::LogError("DDGI: initialization failed, using screen probes");
+            }
+        }
+    }
+
+    void BuildGather(const PassBuildContext& ctx, const std::string& token) const override
+    {
+        const auto w = std::max(ctx.frame.viewportWidth, 1u);
+        const auto h = std::max(ctx.frame.viewportHeight, 1u);
+        const bool msaa = ctx.frame.msaaSamples > 1;
+        const std::string target(sc::kSurfaceCacheGiResource);
+        ctx.recipe.resources.push_back({target, false, w, h, Format::RGBA32_FLOAT, RGResourceKind::ColorTexture});
+        FrameRecipePassDesc pass{};
+        pass.name = "DDGI";
+        pass.executorName = "frame.ddgi.output";
+        pass.preRenderPassExecutorName = "frame.ddgi.trace";
+        pass.accesses.push_back({token, FrameRecipeAccessKind::ReadTexture});
+        pass.accesses.push_back({StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil});
+        pass.accesses.push_back({target, FrameRecipeAccessKind::WriteRenderTarget});
+        pass.renderPass.enabled = true;
+        pass.renderPass.targetResourceName = target;
+        pass.renderPass.viewportWidth = w;
+        pass.renderPass.viewportHeight = h;
+        pass.renderPass.clearColor = true;
+        ctx.recipe.passes.push_back(std::move(pass));
+        ctx.recipe.opaqueInputs.push_back({target, bindings::surface_cache::kIrradianceTexture});
+        for (bool update : {true, false})
+            ctx.callbacks.Register(update ? "frame.ddgi.trace" : "frame.ddgi.output",
+                [s = state, b = ctx.frame.runtimeBindings, w, h, msaa, update](const rendergraph::RGExecContext& ec) {
+                    if (b) s->Execute(ec, *b, w, h, msaa, update);
+                });
+    }
+};
+
+class Feature final : public IEngineFeature
+{
+    std::shared_ptr<Gather> gather = std::make_shared<Gather>();
+public:
+    explicit Feature(const std::shared_ptr<sc::SurfaceCacheGpuResources>& cache) { gather->state->cache = cache; }
+    std::string_view GetName() const noexcept override { return "krom-ddgi"; }
+    FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-ddgi"); }
+    std::vector<FeatureID> GetDependencies() const noexcept override { return {FeatureID::FromString("krom-surface-cache")}; }
+    void Register(FeatureRegistrationContext&) override {}
+    bool Initialize(const FeatureInitializationContext& ctx) override
+    {
+        auto cache = gather->state->cache.lock();
+        if (!cache || !cache->RegisterGather("ddgi", gather)) return false;
+        gather->state->device = &ctx.device;
+        return true;
+    }
+    void Shutdown(const FeatureShutdownContext&) override
+    {
+        if (auto cache = gather->state->cache.lock())
+            (void)cache->UnregisterGather("ddgi", *gather);
+        gather->SetEnabled(false);
+        gather->state->device = nullptr;
+    }
+};
+}
+
+std::unique_ptr<IEngineFeature> CreateDdgiFeature(const std::shared_ptr<sc::SurfaceCacheGpuResources>& cache)
+{
+    return std::make_unique<Feature>(cache);
+}
+}

@@ -497,7 +497,9 @@ struct SurfaceCacheGpuResources
     [[nodiscard]] bool RegisterGather(std::string id, std::shared_ptr<ISurfaceCacheGather> provider,
                                       bool asDefault = false);
     void RequestGather(const std::string& id);
-    void ReportMissingGather();
+    void TickGather();
+    void ResetGatherHistory();
+    [[nodiscard]] uint64_t GatherRevision() const noexcept { return m_gatherRevision; }
     [[nodiscard]] const std::string& SelectedGatherId() const noexcept { return m_selectedId; }
     [[nodiscard]] std::vector<std::string> GatherIds() const;
     [[nodiscard]] bool UnregisterGather(const std::string& id, const ISurfaceCacheGather& owner);
@@ -593,6 +595,7 @@ private:
     std::string m_defaultId;
     std::string m_selectedId = "screen_probes";
     bool m_missingGatherWarning = false;
+    uint64_t m_gatherRevision = 0;
 };
 
 } // namespace engine::renderer::addons::surface_cache

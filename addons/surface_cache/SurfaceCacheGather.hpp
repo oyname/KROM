@@ -23,6 +23,9 @@ public:
     virtual ~ISurfaceCacheGather() = default;
     // Programs and buffers are there and it is switched on. Changes only between frames.
     [[nodiscard]] virtual bool IsActive() const noexcept = 0;
+    // Between frames. Allocate lazily when selected, release on deselection.
+    virtual void SetEnabled(bool) {}
+    virtual void ResetHistory() {}
     // Extent of the last probe level. Zero leaves the bounded cache unchanged.
     [[nodiscard]] virtual float ProbeReach() const noexcept { return 0.0f; }
     // Positive only when a smoothed gather can reuse stable world-space data.

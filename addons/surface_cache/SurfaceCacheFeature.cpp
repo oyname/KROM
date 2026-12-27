@@ -1,6 +1,7 @@
 #include "addons/surface_cache/Bindings.hpp"
 #include "SurfaceCacheFeature.hpp"
 #include "SurfaceCachePass.hpp"
+#include "SurfaceCacheGather.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
 
 #include "assets/AssetRegistry.hpp"
@@ -622,15 +623,26 @@ void SurfaceCacheGpuResources::ResolveGather()
     const auto next = it == m_gathers.end() ? nullptr : it->second;
     if (next != m_selectedGather)
     {
+        if (m_selectedGather)
+            m_selectedGather->SetEnabled(false);
+        ++m_gatherRevision;
         m_selectedGather = next;
         m_selectedId = next ? it->first : "screen_probes";
         RequestSurfaceCacheReset(*this);
     }
 }
 
-void SurfaceCacheGpuResources::ReportMissingGather()
+void SurfaceCacheGpuResources::ResetGatherHistory()
 {
-    if (!m_missingGatherWarning)
+    if (m_selectedGather)
+        m_selectedGather->ResetHistory();
+}
+
+void SurfaceCacheGpuResources::TickGather()
+{
+    if (m_selectedGather)
+        m_selectedGather->SetEnabled(settings.enabled && settings.apply && supported);
+    if (!settings.enabled || !m_missingGatherWarning)
         return;
     m_missingGatherWarning = false;
     Debug::LogWarning("GI provider '%s' unavailable, using '%s'", m_requestedId.c_str(), m_selectedId.c_str());
@@ -650,6 +662,7 @@ bool SurfaceCacheGpuResources::UnregisterGather(const std::string& id, const ISu
 
 void RequestSurfaceCacheReset(SurfaceCacheGpuResources& res)
 {
+    res.ResetGatherHistory();
     // A hidden output consumes its own reset when it renders again.
     for (auto& [key, state] : res.worlds)
         if (state)
@@ -694,8 +707,7 @@ bool SurfaceCacheBenchRunning(const SurfaceCacheGpuResources& res) noexcept
 void TickSurfaceCache(SurfaceCacheGpuResources& res, const GpuPassTimingReport& report)
 {
     ++res.frameCounter;
-    if (res.settings.enabled)
-        res.ReportMissingGather();
+    res.TickGather();
 
     // Release grids of outputs that have been idle for a while (e.g. ended Play).
     if (res.device)
