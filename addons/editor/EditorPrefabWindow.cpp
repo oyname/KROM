@@ -2,6 +2,7 @@
 // KROM Engine - addons/editor/EditorPrefabWindow.cpp
 // Prefab Live-Link (ResolvePrefabBindings). Bearbeitet werden Prefabs im Prefab-Modus (EnterPrefabMode).
 // =============================================================================
+#include "EditorOverrideMarkers.hpp"
 #include "EditorPrefabWindow.hpp"
 #include <utility>
 #include "addons/editor/EditorLocalization.hpp"
@@ -147,20 +148,47 @@ bool EditOverrides(EditorFrameContext& ctx, EntityID root, const OverridePreview
 }
 
 #ifdef KROM_EDITOR_HAS_IMGUI
+namespace {
+const OverridePreview* markers = nullptr;
+int markerFrame = -1;
+}
+
+void MarkOverride(EntityID entity, std::string_view property)
+{
+    if (!markers || markerFrame != ImGui::GetFrameCount()) return;
+    for (const auto& field : markers->fields)
+    {
+        if (field.entity != entity || (field.path != property &&
+            !(field.path.starts_with(property) && field.path[property.size()] == '/'))) continue;
+        const auto p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine({p.x-3, p.y+2}, {p.x-3, p.y+ImGui::GetFrameHeight()-2},
+            field.conflict ? IM_COL32(245,108,76,255) : IM_COL32(88,185,255,255), 3.f);
+        return;
+    }
+}
+
 void DrawOverrides(EditorFrameContext& ctx, EntityID root, EntityID selected)
 {
     const bool expanded = ImGui::CollapsingHeader(Translate("override.title"));
     const bool opened = ImGui::IsItemToggledOpen();
-    if (!expanded) return;
     static OverridePreview preview;
+    static double refreshAt = 0;
+    static std::string project, scene;
     static EntityID last = NULL_ENTITY;
     static bool valid = false;
-    if (ImGui::SmallButton(Translate("refs.refresh")) || root != last || opened ||
-        (!ImGui::IsAnyItemActive() && ImGui::GetFrameCount() % 45 == 0))
+    if ((expanded && ImGui::SmallButton(Translate("refs.refresh"))) || root != last || opened ||
+        project != ctx.currentProjectRoot || scene != ctx.currentEditorSceneName ||
+        (!ImGui::IsAnyItemActive() && (ImGui::GetTime() >= refreshAt || ImGui::IsMouseReleased(0))))
     {
+        project = ctx.currentProjectRoot;
+        scene = ctx.currentEditorSceneName;
         last = root;
+        refreshAt = ImGui::GetTime() + 1.0;
         valid = InspectOverrides(ctx, root, preview);
     }
+    markers = valid ? &preview : nullptr;
+    markerFrame = ImGui::GetFrameCount();
+    if (!expanded) return;
     if (!valid) { ImGui::TextWrapped("%s", Translate("override.stale")); return; }
     ImGui::SameLine();
     ImGui::TextDisabled("%zu", preview.fields.size());
@@ -193,6 +221,7 @@ void DrawOverrides(EditorFrameContext& ctx, EntityID root, EntityID selected)
     {
         valid = EditOverrides(ctx, root, preview, index, apply);
         if (valid) last = NULL_ENTITY;
+        markers = nullptr;
     }
 }
 #endif

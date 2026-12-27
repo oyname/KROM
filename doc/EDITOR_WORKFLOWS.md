@@ -32,13 +32,13 @@ Materialänderungen bleiben erhalten. Rückgängig stellt die ursprünglichen Da
 ## Prefab overrides / Prefab-Abweichungen
 
 Open Prefab overrides in the Inspector to compare fields against the source. A star
-marks the selected entity. Apply writes the source, Revert edits the bound instance.
+marks the selected entity. Blue bars highlight common overridden fields in the Inspector, red bars flag conflicts. Apply writes the source, Revert edits the bound instance.
 The panel skips root placement, detached children and nested instances. Conflicting
 source edits block the affected field and the group action. Undo checks the file first.
 Other instances inherit on the next prefab synchronization.
 
 Im Inspector zeigt Prefab-Abweichungen die Werte der Vorlage und der Instanz.
-Ein Stern markiert die Felder des ausgewählten Objekts. Übernehmen schreibt die
+Ein Stern markiert die Felder des ausgewählten Objekts. Blaue Balken zeigen häufige Abweichungen direkt im Inspector, rote Balken zeigen Konflikte. Übernehmen schreibt die
 Vorlage, Zurücksetzen die Instanz. Platzierung, abgetrennte Kinder und verschachtelte
 Instanzen bleiben geschützt. Konflikte sperren betroffene Felder und die Sammelaktion.
 Andere Instanzen erben die Änderung bei der nächsten Synchronisierung.

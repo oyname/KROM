@@ -3,6 +3,7 @@
 // Inspector: Komponenten-Sektionen (Transform, Kamera, Licht, Mesh,
 // Material, Script, Physik/Kollision) und Environment.
 // =============================================================================
+#include "EditorOverrideMarkers.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include <utility>
 #include "core/PathUtf8.hpp"
@@ -1282,6 +1283,8 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
                                  const ImVec4* labelColor = nullptr,
                                  float vmin = 0.f, float vmax = 0.f) -> DragResult
     {
+        engine::addons::editor::MarkOverride(entity, std::strcmp(id, "##pos") == 0 ? "/localPosition" :
+            std::strcmp(id, "##rot") == 0 ? "/localRotation" : "/localScale");
         if (labelColor) ImGui::PushStyleColor(ImGuiCol_Text, *labelColor);
         value_ui::RowLabel(label);
         if (labelColor) ImGui::PopStyleColor();
@@ -1631,6 +1634,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
         CommitPendingComponentEdit(ctx, projectionKey);
     }
 
+    engine::addons::editor::MarkOverride(entity, "/camera/fovYDeg");
     const CameraComponent beforePrimaryValue = *camera;
     const std::string primaryValueKey = camera->projection == ProjectionType::Perspective
         ? MakeEditHistoryKey(entity, "camera.fov")
@@ -1650,6 +1654,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
             CommitPendingComponentEdit(ctx, primaryValueKey);
     }
 
+    engine::addons::editor::MarkOverride(entity, "/camera/nearPlane");
     const CameraComponent beforeNear = *camera;
     const std::string nearKey = MakeEditHistoryKey(entity, "camera.near");
     if (value_ui::DragFloat(TranslateLabel("camera.near", "Near").c_str(), &camera->nearPlane, 0.01f, 0.001f, camera->farPlane - 0.001f))
@@ -1657,6 +1662,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
     if (ImGui::IsItemDeactivatedAfterEdit())
         CommitPendingComponentEdit(ctx, nearKey);
 
+    engine::addons::editor::MarkOverride(entity, "/camera/farPlane");
     const CameraComponent beforeFar = *camera;
     const std::string farKey = MakeEditHistoryKey(entity, "camera.far");
     if (value_ui::DragFloat(TranslateLabel("camera.far", "Far").c_str(), &camera->farPlane, 1.0f, camera->nearPlane + 0.001f, 100000.f))
@@ -2181,6 +2187,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
     if (ImGui::IsItemDeactivatedAfterEdit())
         CommitPendingComponentEdit(ctx, colorKey);
 
+    engine::addons::editor::MarkOverride(entity, "/light/intensity");
     const LightComponent beforeIntensity = *light;
     const std::string intensityKey = MakeEditHistoryKey(entity, "light.intensity");
     if (value_ui::DragFloat(TranslateLabel("field.intensity", "Intensity").c_str(), &light->intensity, 0.05f, 0.f, 100000.f))
@@ -2191,6 +2198,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
     if (light->type != LightType::Directional)
     {
         const float oldRange = light->range;
+        engine::addons::editor::MarkOverride(entity, "/light/range");
         const LightComponent beforeRange = *light;
         const std::string rangeKey = MakeEditHistoryKey(entity, "light.range");
         if (value_ui::DragFloat(TranslateLabel("light.range", "Range").c_str(), &light->range, 0.1f, 0.01f, 100000.f))
@@ -7216,6 +7224,7 @@ void DrawInspector(EditorFrameContext& ctx)
         ImGui::SameLine();
     }
     ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x));
+    engine::addons::editor::MarkOverride(selected, "/name");
     if (auto* nc = ctx.world.Get<NameComponent>(selected))
     {
         char nameBuffer[128]{};
@@ -7254,6 +7263,7 @@ void DrawInspector(EditorFrameContext& ctx)
         value_ui::ActiveRowLayout().noLineUntilY = headNameBottom;
     if (!headIsCamera)
     {
+        engine::addons::editor::MarkOverride(selected, "/active");
         auto* activeComp = ctx.world.Get<ActiveComponent>(selected);
         bool isActive = (activeComp == nullptr) || activeComp->active;
         if (value_ui::Checkbox(TranslateLabel("field.active", "Active").c_str(), &isActive))
