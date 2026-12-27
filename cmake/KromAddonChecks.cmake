@@ -4,6 +4,11 @@ function(krom_check_addon_links)
         engine_rendergraph_layer engine_shader_layer engine_asset_pipeline
         engine_renderer_runtime_layer engine_renderer_backend_layer
         engine_environment_layer engine_renderer_orchestration_layer engine_meshoptimizer)
+    if(CMAKE_GENERATOR STREQUAL "Ninja")
+        add_test(NAME addon_compiled_dependencies COMMAND "${CMAKE_COMMAND}"
+            "-Dninja=${CMAKE_MAKE_PROGRAM}" "-Dcore=${core}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/CheckCompiledAddonDependencies.cmake")
+    endif()
     get_property(subdirs DIRECTORY PROPERTY SUBDIRECTORIES)
     set(addons)
     foreach(dir IN LISTS subdirs)
