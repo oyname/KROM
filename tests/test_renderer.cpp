@@ -5170,6 +5170,29 @@ static void TestMeshSceneCacheMatchesWorldWalk(test::TestContext& ctx)
     };
     const auto stats = [&] { return cache.Stats(); };
 
+    // A hover belongs to one extraction, never the material component or cached proxies.
+    const auto checkPreview = [&](ViewMaterialOverride preview, MaterialHandle first, MaterialHandle second) {
+        RenderWorld drawn;
+        RenderView view;
+        view.materialOverride = preview;
+        SceneExtractionContext extraction(world, drawn.GetExtractionView(), &view);
+        extraction.assetRegistry = &registry;
+        engine::addons::mesh_renderer::ExtractRenderables(extraction);
+        size_t found = 0;
+        for (const auto& proxy : drawn.GetProxies())
+            if (proxy.entity == overridden)
+            {
+                ++found;
+                CHECK_EQ(ctx, proxy.material, proxy.submeshIndex == 0 ? first : second);
+            }
+        CHECK_EQ(ctx, found, 2u);
+        CHECK_EQ(ctx, std::as_const(world).Get<MaterialComponent>(overridden)->material, MaterialHandle(31u));
+    };
+    checkPreview({overridden, 1, MaterialHandle(41u)}, MaterialHandle(31u), MaterialHandle(41u));
+    checkPreview({overridden, UINT32_MAX, MaterialHandle(41u)}, MaterialHandle(41u), MaterialHandle(41u));
+    checkPreview({child, 0, MaterialHandle(41u)}, MaterialHandle(31u), MaterialHandle(31u));
+    checkPreview({}, MaterialHandle(31u), MaterialHandle(31u));
+
     matches("first update");
     const uint64_t content = cache.ContentVersion();
     const uint64_t skipped = stats().skippedUpdates;
@@ -11724,6 +11747,15 @@ static void TestShadowMaskChannelsCompleteFlag(test::TestContext& ctx)
     CHECK(ctx, run(3u));
     CHECK(ctx, !run(4u));
     CHECK(ctx, !run(7u));
+}
+
+int RunEditorViewportTests()
+{
+    RegisterRendererTestComponents();
+    test::TestSuite suite("Editor viewport");
+    suite.Add("View-local preview leaves cached draws unchanged", TestMeshSceneCacheMatchesWorldWalk);
+    suite.Add("Retained viewport runs only UI and present", TestPostAARecipe);
+    return suite.Run();
 }
 
 int RunRendererTests()

@@ -1406,6 +1406,35 @@ static void TestSharedNodeFraming(test::TestContext& ctx)
     CHECK(ctx, view.ToScreen(bounds.min).x > 0 && view.ToScreen(bounds.max).y < 400);
 }
 
+static void TestCameraActions(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterCameraComponents(meta);
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    const auto one = CreateCameraEntity(editor);
+    const auto two = CreateCameraEntity(editor);
+    auto actions = EditorActions(editor);
+    ClearEditorHistory(state);
+    world.Get<CameraComponent>(one)->isMainCamera = true;
+    world.Get<CameraComponent>(two)->isMainCamera = false;
+    CHECK(ctx, actions.MainCamera(two, true));
+    CHECK(ctx, !world.Get<CameraComponent>(one)->isMainCamera && world.Get<CameraComponent>(two)->isMainCamera);
+    CHECK(ctx, actions.Undo());
+    CHECK(ctx, world.Get<CameraComponent>(one)->isMainCamera && !world.Get<CameraComponent>(two)->isMainCamera);
+    CHECK(ctx, actions.Redo());
+    state.editorCamera.position = {7.f, 8.f, 13.f};
+    CHECK(ctx, actions.AlignToView(two));
+    state.editorCamera.position = {};
+    CHECK(ctx, actions.LookThrough(two));
+    CHECK_EQ(ctx, state.editorCamera.position.x, 7.f);
+    CHECK(ctx, actions.Back());
+    CHECK_EQ(ctx, state.editorCamera.position.x, 0.f);
+}
+
 static void TestEditorRenderSchedule(test::TestContext& ctx)
 {
     ViewSchedule schedule;
@@ -7831,6 +7860,7 @@ int RunEditorCommandTests()
     suite.Add("Mixed structural history restores subtree IDs, hierarchy and references", TestStructureHistoryRestoresSubtreeAndReferences);
     suite.Add("Scene exchange merges independent fields and rejects stale previews", TestSceneExchange);
     suite.Add("Material and controller nodes fit around their common center", TestSharedNodeFraming);
+    suite.Add("Main camera changes, alignment and view navigation share commands", TestCameraActions);
     suite.Add("Static viewport settles and invalidates on change", TestEditorRenderSchedule);
     suite.Add("Prefab spawn and reset replay without replacing surviving entities", TestPrefabStructureHistory);
     suite.Add("Component history groups selection edits and component add or remove", TestComponentHistoryGroupsAddRemoveAndSelection);

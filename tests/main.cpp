@@ -14,6 +14,7 @@
 // Forward-Deklarationen der Suite-Runner
 int RunECSTests();
 int RunJobsTests();
+int RunEditorViewportTests();
 int RunRendererTests();
 int RunRenderGraphTests();
 int RunPlatformTests();
@@ -79,6 +80,9 @@ int main(int argc, char** argv)
     if (argc > 1 && std::strcmp(argv[1], "--editor-workflows") == 0)
     {
         int failed = RunAssetsCollisionTests();
+#if defined(KROM_TESTS_HAVE_RENDERER)
+        failed += RunEditorViewportTests();
+#endif
         failed += RunPrefabTests();
         failed += RunEditorCommandTests();
         return failed;
