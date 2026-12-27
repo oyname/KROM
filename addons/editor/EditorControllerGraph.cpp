@@ -1166,6 +1166,15 @@ void DrawCanvas(EditorFrameContext& ctx)
     const ImVec2 canvasMax(origin.x + size.x, origin.y + size.y);
     dl.PushClipRect(origin, canvasMax, true);
     // Background, grid, pan and zoom: the same canvas as the material graph.
+    if (graph_canvas::WantsFrame(hovered))
+    {
+        graph_canvas::NodeBounds bounds;
+        bounds.Include(NodeWorldPos(kEntryNode), {kSpecialWidth, kNodeHeight});
+        bounds.Include(NodeWorldPos(anim::kAnyStateId), {kSpecialWidth, kNodeHeight});
+        for (const auto& state : Graph().states)
+            bounds.Include(NodeWorldPos(state.id), {kNodeWidth, kNodeHeight});
+        bounds.Fit(size, g.pan, g.zoom, .35f, 2.5f);
+    }
     const graph_canvas::View view = graph_canvas::Update(dl, origin, size, g.pan, g.zoom, hovered);
     const auto toScreen = [&](ImVec2 w) { return view.ToScreen(w); };
     const auto toWorld = [&](ImVec2 s) { return view.ToWorld(s); };
@@ -1467,7 +1476,7 @@ void DrawCanvas(EditorFrameContext& ctx)
         else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.f))
         {
             const ImVec2 world = toWorld(io.MousePos);
-            const ImVec2 next(Snap(world.x - g.dragOffset.x), Snap(world.y - g.dragOffset.y));
+            const ImVec2 next = graph_canvas::DragPosition(world, g.dragOffset, 100000.f);
             const ImVec2 current = NodeWorldPos(g.dragNode);
             if (next.x != current.x || next.y != current.y)
             {

@@ -6,6 +6,7 @@
 
 
 
+#include "addons/editor/EditorGraphCanvas.hpp"
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorPreferences.hpp"
@@ -1352,6 +1353,19 @@ static void TestInspectorMultiEditCopiesChangedFields(test::TestContext& ctx)
     SetMultiSelection(editor, range, third);
     CHECK_EQ(ctx, state.selectedEntity, third);
     CHECK(ctx, state.multiSelection.size() == 3u && state.multiSelection[0] == third);
+}
+
+static void TestSharedNodeFraming(test::TestContext& ctx)
+{
+    graph_canvas::NodeBounds bounds;
+    bounds.Include({-200,-100}, {100, 50});
+    bounds.Include({300, 100}, {100, 100});
+    ImVec2 pan;
+    float zoom = 1.f;
+    bounds.Fit({600, 400}, pan, zoom, .35f, 2.f);
+    graph_canvas::View view{{}, {600,400}, pan, zoom};
+    CHECK(ctx, std::abs(view.ToScreen({100,50}).x - 300.f) < .001f);
+    CHECK(ctx, view.ToScreen(bounds.min).x > 0 && view.ToScreen(bounds.max).y < 400);
 }
 
 static void TestEditorRenderSchedule(test::TestContext& ctx)
@@ -7777,6 +7791,7 @@ int RunEditorCommandTests()
     suite.Add("Component add and field edit undoable", TestComponentAddAndFieldEditAreUndoable);
     suite.Add("Component undo keeps a large scene intact", TestComponentHistoryPreservesOtherEntities);
     suite.Add("Mixed structural history restores subtree IDs, hierarchy and references", TestStructureHistoryRestoresSubtreeAndReferences);
+    suite.Add("Material and controller nodes fit around their common center", TestSharedNodeFraming);
     suite.Add("Static viewport settles and invalidates on change", TestEditorRenderSchedule);
     suite.Add("Prefab spawn and reset replay without replacing surviving entities", TestPrefabStructureHistory);
     suite.Add("Component history groups selection edits and component add or remove", TestComponentHistoryGroupsAddRemoveAndSelection);

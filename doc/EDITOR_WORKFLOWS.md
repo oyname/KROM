@@ -76,3 +76,10 @@ Ausrichten und Hauptkamera ändern sind rückgängig zu machen.
 Add-ons can include addons/editor/EditorCommands.hpp and use EditorActions(ctx)
 for Material, Patch, MainCamera, LookThrough, AlignToView, Navigate, Back, Undo,
 Redo, Id and Resolve. Construct it per frame. Use Id/Resolve across history replay.
+
+## Graphs / Graphen
+
+Hover a material or animation controller canvas and press Home to frame the nodes.
+Middle drag pans, the wheel zooms around the pointer and Alt disables snapping.
+In Material- und Controller-Graphen richtet Pos1 die Ansicht auf die Knoten aus.
+Mittlere Maustaste verschiebt, Mausrad zoomt, Alt deaktiviert das Einrasten.

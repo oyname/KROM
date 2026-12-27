@@ -43,6 +43,39 @@ struct View
     return ImGui::GetIO().KeyAlt ? value : std::round(value / kGrid) * kGrid;
 }
 
+// All positions and extents here are graph units. No document edits for framing.
+struct NodeBounds
+{
+    ImVec2 min{}, max{};
+    bool empty = true;
+    void Include(ImVec2 pos, ImVec2 size)
+    {
+        min = empty ? pos : ImVec2(std::min(min.x, pos.x), std::min(min.y, pos.y));
+        ImVec2 end(pos.x + size.x, pos.y + size.y);
+        max = empty ? end : ImVec2(std::max(max.x, end.x), std::max(max.y, end.y));
+        empty = false;
+    }
+    void Fit(ImVec2 size, ImVec2& pan, float& zoom, float minZoom, float maxZoom) const
+    {
+        if (empty || size.x <= 0 || size.y <= 0) return;
+        zoom = std::clamp(std::min(size.x / std::max(1.f, max.x-min.x),
+                                   size.y / std::max(1.f, max.y-min.y)) * .9f, minZoom, maxZoom);
+        pan = {(size.x/zoom - max.x - min.x)*.5f, (size.y/zoom - max.y - min.y)*.5f};
+    }
+};
+
+inline bool WantsFrame(bool hovered)
+{
+    return hovered && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+           ImGui::IsKeyPressed(ImGuiKey_Home, false);
+}
+
+inline ImVec2 DragPosition(ImVec2 point, ImVec2 offset, float limit)
+{
+    return {std::clamp(Snap(point.x - offset.x), -limit, limit),
+            std::clamp(Snap(point.y - offset.y), -limit, limit)};
+}
+
 // Applies pan (middle mouse) and zoom (wheel, around the mouse) while `hovered`.
 inline View Navigate(ImVec2 origin, ImVec2 size, ImVec2& pan, float& zoom, bool hovered, float minZoom, float maxZoom)
 {
