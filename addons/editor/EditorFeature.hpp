@@ -635,6 +635,7 @@ struct EditorFrameContext
     bool contactShadowAvailable = true;       // false when the host did not register the contact shadow add-on
     // Surface cache GI test: available, buttons and the last results (set by the app).
     bool surfaceCacheAvailable = false;
+    std::function<std::vector<std::string>()> gatherProviders;
     bool hizAvailable = false;
     bool drawIndirectAvailable = false;
     bool wireframeAvailable = false;

@@ -1668,6 +1668,8 @@
   "surface_cache.apply_tip": "Shows the GI in the image. Off: without GI, for comparison.",
   "surface_cache.strength": "GI: strength",
   "surface_cache.strength_tip": "For comparing only: 0 = as without GI, 1 = GI, above 1 exaggerates the difference.",
+  "gi.provider": "GI method",
+  "gi.fallback": "Add-on unavailable. Active method",
   "gi.title": "Global illumination (GI)",
   "gi.enabled": "Enabled",
   "gi.enabled_tip": "Indirect light that changes with the scene. Costs about 2.4 to 3.4 ms on a GTX 1660.",

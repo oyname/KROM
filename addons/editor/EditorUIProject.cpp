@@ -1981,10 +1981,32 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         value_ui::Checkbox(TranslateLabel("surface_cache.moving_receivers", "Moving objects receive GI only").c_str(),
                            &rendering.giMovingReceiversOnly);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.moving_receivers_tip"));
-        bool cascades = rendering.giGather != "screen_probes";
-        if (value_ui::Checkbox(TranslateLabel("radiance_cascades.enabled", "Radiance cascades").c_str(), &cascades))
-            rendering.giGather = cascades ? "cascades" : "screen_probes";
-        ImGui::SetItemTooltip("%s", Translate("radiance_cascades.enabled_tip"));
+        const auto providers = ctx.gatherProviders ? ctx.gatherProviders() : std::vector<std::string>{};
+        const auto hasProvider = [&](const std::string& id) {
+            return std::find(providers.begin(), providers.end(), id) != providers.end();
+        };
+        const auto providerLabel = [](const std::string& id) -> const char* {
+            if (id == "screen_probes") return "Screen Probes";
+            if (id == "cascades") return "Radiance Cascades";
+            return id.c_str();
+        };
+        if (ImGui::BeginCombo(Translate("gi.provider"), providerLabel(rendering.giGather)))
+        {
+            for (const auto& id : providers)
+            {
+                ImGui::PushID(id.c_str());
+                if (ImGui::Selectable(providerLabel(id), id == rendering.giGather))
+                    rendering.giGather = id;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        const bool available = hasProvider(rendering.giGather);
+        const std::string active = available ? rendering.giGather :
+            (hasProvider("cascades") ? "cascades" : "screen_probes");
+        if (!available)
+            ImGui::TextDisabled("%s %s", Translate("gi.fallback"), providerLabel(active));
+        const bool cascades = active == "cascades";
         value_ui::Checkbox(TranslateLabel("surface_cache.fast", "Fast mode").c_str(), &rendering.giFast);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.fast_tip"));
         if (cascades)
@@ -2004,7 +2026,7 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
                 ImGui::SetItemTooltip("%s", Translate("radiance_cascades.rays_tip"));
             }
         }
-        else
+        else if (active == "screen_probes")
         {
             int history = static_cast<int>(rendering.giGatherHistory);
             if (value_ui::SliderInt(TranslateLabel("surface_cache.gather_history", "History (frames)").c_str(),

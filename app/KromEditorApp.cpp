@@ -4980,9 +4980,14 @@ void KromEditorApp::UpdateSurfaceCache()
     if (!ctx)
         return;
     ctx->surfaceCacheAvailable = m_surfaceCacheResources != nullptr;
+    if (!ctx->gatherProviders)
+        ctx->gatherProviders = [this] {
+            return m_surfaceCacheResources ? m_surfaceCacheResources->GatherIds() : std::vector<std::string>{};
+        };
     if (!m_surfaceCacheResources)
         return;
     sc::SurfaceCacheGpuResources& res = *m_surfaceCacheResources;
+    res.RequestGather(m_projectSettings.rendering.giGather);
     res.settings.enabled = m_editorState.surfaceCacheEnabled;
     res.settings.debugView = static_cast<sc::SurfaceCacheDebugView>(
         std::min(m_editorState.surfaceCacheDebugView, static_cast<uint32_t>(sc::SurfaceCacheDebugView::Count) - 1u));

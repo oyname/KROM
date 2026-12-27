@@ -602,6 +602,30 @@ offset 2320 (`packoffset(c145)`). The core only zeroes it each frame.
 
 ---
 
+### GI providers
+
+A desktop GI add-on implements `surface_cache::ISurfaceCacheGather` and declares
+a dependency on `krom-surface-cache`. In `Initialize`, call
+`cache->RegisterGather(id, provider)` with a stable project ID. Check the return
+value. In `Shutdown`, call `cache->UnregisterGather(id, *provider)` before
+dropping the provider. Registration and selection happen between frames.
+
+The host passes the saved ID to `RequestGather`. The ID survives a project
+round trip even if the add-on is unavailable. The default provider is Radiance
+Cascades. Without a registered default, the surface cache uses its built-in
+`screen_probes`. An inactive provider also uses that internal path until ready.
+Use `SelectedGatherId()` to gate provider work and release private histories
+when deselected. The cache resets its own view and world histories on a switch.
+The editor obtains the available choices from `GatherIds()`.
+
+### Diagnostic shader variants
+
+Rendering add-ons declare their opt-in names. The desktop host reads them during
+feature setup and configures `ShaderCompiler::SetSourceDefines` per target.
+Include expansion precedes variant selection so a shared tracing include also
+affects reflection and forward shaders. Both cache keys use the resulting
+defines. Restart the host after changing the environment.
+
 ## AddOn Map
 
 Every AddOn lives in `addons/<name>/` with its own `CMakeLists.txt` and static library.
