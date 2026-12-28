@@ -214,6 +214,7 @@ PSOutput main(PSInput IN)
 // scene depth in screen space. rgb = scene colour at the hit as colour / (1 +
 // luminance), times the confidence; a = confidence. Compressed like this, one ray
 // that finds a very bright spot does not outweigh all others in the filter.
+// Keep each raw literal below the MSVC C2026 limit. Adjacent literals preserve the shader bytes.
 const std::string kTracePsHlsl = std::string(kCommonHlsl) + R"(
 Texture2D<float>  tSceneDepth      : register(t8);
 Texture2D<float4> tSceneColor      : register(t9);
@@ -415,7 +416,7 @@ bool NeedsRay(int2 pixel, out float omitted)
 #endif
     return true;
 }
-
+)" R"(
 // The reflection of a pixel that needs a ray.
 float4 TracePixel(int2 pixel)
 {
