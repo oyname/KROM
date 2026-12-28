@@ -271,6 +271,15 @@ uint ScGroupCellRay(uint thread, uint count, uint width)
         return thread;
     return (thread % rows) * width + thread / rows;
 }
+
+// Keep hit-only cells in their original order. Their reads can overlap
+// registration of newly discovered surfaces during a camera turn.
+uint ScDispatchRay(uint id, uint screenRays, uint visible, uint hits, uint perCell)
+{
+    if (id >= screenRays)
+        return id;
+    return ScGroupCellRay(id, screenRays, ScVisibleWidth(screenRays, visible, hits, perCell));
+}
 #endif
 
 // A single sample also triggers a full resolve (including direct lighting).
@@ -747,11 +756,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (dtid.x >= onScreenRays + hitRays)
         return;
 #ifdef SC_GROUP_CELL_RAYS
-    uint ray = dtid.x;
-    if (ray < onScreenRays)
-        ray = ScGroupCellRay(ray, onScreenRays, ScVisibleWidth(onScreenRays, onScreen, fromHits, raysPerCell));
-    else if (hitRays == fromHits * max(raysPerCell / 4u, 1u))
-        ray = onScreenRays + ScGroupCellRay(ray - onScreenRays, hitRays, fromHits);
+    const uint ray = ScDispatchRay(dtid.x, onScreenRays, onScreen, fromHits, raysPerCell);
 #else
     // Transpose complete allocations so adjacent lanes trace from the same
     // cell. Keep the original logical ray for the seed and the rotating

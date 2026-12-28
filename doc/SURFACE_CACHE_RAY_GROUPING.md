@@ -6,7 +6,7 @@ In Level 3 mit 500 Autos, 500 Drachen und Modus 2 beschleunigt das Bündeln von 
 
 Bei aktiviertem GI Fast werden von den eingestellten 128.000 Strahlen 64.000 pro Bild eingeplant. 8.000 dienen der Erkundung, 56.000 der Beleuchtung. Bei allen 38 Stichproben waren 55.563 für sichtbare und 437 für zuvor getroffene Zellen vorgesehen. Die gelesenen Zähler meldeten keine abgelehnten Zellen, Verdrängungen oder abgebrochenen Suchketten. Sie werden alle 16 Bilder aktualisiert. Der Erkundungsanteil ist aus dem Shaderbudget berechnet.
 
-Im bisherigen Shader liegen die Strahlen einer sichtbaren Zelle nur bei vollständiger Zuteilung direkt nebeneinander. In der Testszene teilen sich typisch rund 2.900 Zellen ein rotierendes Fenster. Die Testvariante ordnet die vollständigen Reihen so um, dass die GPU meist 19 Strahlen derselben Zelle nacheinander erhält. Der Rest behält seine IDs. Auch vollständig versorgte Trefferzellen werden gruppiert. Jeder logische Index, die Berechnung des Zufallsstarts und die Zuordnung zur Zelle bleiben für dieselbe Eingabeliste erhalten. Die Reihenfolge konkurrierender Schreibzugriffe kann sich verändern. Daraus folgt keine Garantie identischer Bildfolgen.
+Im bisherigen Shader liegen die Strahlen einer sichtbaren Zelle nur bei vollständiger Zuteilung direkt nebeneinander. In der Testszene teilen sich typisch rund 2.900 Zellen ein rotierendes Fenster. Die Testvariante ordnet die vollständigen Reihen so um, dass die GPU meist 19 Strahlen derselben Zelle nacheinander erhält. Der Rest behält seine IDs. In der gemessenen ersten Fassung wurden auch vollständig versorgte Trefferzellen gruppiert. Die aktuelle Fassung lässt diese Strahlen in ihrer ursprünglichen Reihenfolge. Jeder logische Index, die Berechnung des Zufallsstarts und die Zuordnung zur Zelle bleiben für dieselbe Eingabeliste erhalten. Die Reihenfolge konkurrierender Schreibzugriffe kann sich verändern. Daraus folgt keine Garantie identischer Bildfolgen.
 
 ## Zeitmessung
 
@@ -36,3 +36,10 @@ Die drei Editoransichten nutzen GI High ohne Fast, je sechs Ruheaufnahmen, fünf
 Beim strukturierten Boden in Room 2 stieg die mittlere Änderung der Kanalhelligkeit nach dem Stopp von 0,206 auf 0,282. Der Surface Cache konnte in diesen drei Szenen laut Stichproben die sichtbaren Zellen vollständig versorgen. Dort greift die zusätzliche Bündelung vor allem bei den zuvor getroffenen Zellen. Die erfassten GPU-Zeiten dieses Passes liegen hier bereits bei etwa 0,11 bis 0,28 ms.
 
 Keine allgemeine Freigabe. Die Bildwerte und FPS sind uneinheitlich. Der Vergleich unter DirectX 11 und die dortige Ausführung des WARP-Tests stehen aus. Die Kacheln und das Flackern bei DDGI sind hiervon unabhängig weiter offen. Die direkte DXC-Kompilierung des deaktivierten Trace-Shaders lieferte für beide Vulkan-Varianten mit und ohne Alphatest bytegleiches SPIR-V zum ursprünglichen Stand.
+
+
+## Schnelle Kamerabewegungen
+
+Bei der manuellen Vulkan-Prüfung blieben die Wandartefakte nach dem Neustart ohne Bündelung sichtbar. Mit weiterhin deaktivierter Bündelung und ausgeschaltetem GI Fast meldete der Tester eine deutlich bessere Darstellung. Das isoliert weder den Einfluss des Strahlenlimits noch den der zeitlich verteilten RC-Aktualisierung. Die parallele automatisierte Vergleichsfahrt ließ sich wegen fehlgeschlagener Schattenkarten-Allokation nicht auswerten.
+
+Die Umsortierung der Trefferzellen entfällt vorsorglich, da dafür kein eigener Leistungsvorteil belegt war. Die Messwerte oben gelten für die erste Fassung. Der Standardpfad bleibt unverändert. Eine erneute Abnahme der eingeschränkten Variante auf Vulkan und DX11 steht aus.

@@ -1203,8 +1203,13 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint2 crowded = ScRaySplit(1920u, 72u, 7u, 32u);
     // Each logical ID must still occur exactly once, including the final
     // short row. Pending rays in this saturated case stay contiguous.
-    const uint width = ScVisibleWidth(crowded.x, 72u, 7u, 32u);
-    const uint mapped = r < crowded.x ? ScGroupCellRay(r, crowded.x, width) : r;
+    const uint mapped = ScDispatchRay(r, crowded.x, 72u, 7u, 32u);
+    // Complete hit allocations must also keep their original sequence.
+    // 48 visible cells and 48 hit cells consume 1536 + 384 rays.
+    const uint2 exact = ScRaySplit(1920u, 48u, 48u, 32u);
+    const uint expected = r < 1536u ? (r % 32u) * 48u + r / 32u : r;
+    if (ScDispatchRay(r, exact.x, 48u, 48u, 32u) != expected)
+        InterlockedAdd(gCellKeys[6], 1u);
     InterlockedAdd(gCellKeys[712u + min(mapped, 1920u)], 1u);
     [unroll] for (uint j = 0u; j < 2u; ++j)
     {
@@ -1234,6 +1239,7 @@ void main(uint3 id : SV_DispatchThreadID)
         CHECK_EQ(ctx, result[3], 864u * 8u);
         CHECK_EQ(ctx, result[4], 119808u);
         CHECK_EQ(ctx, result[5], 256u);
+        CHECK_EQ(ctx, result[6], 0u);
         uint32_t seen[2]{};
         for (uint32_t i = 0u; i < 8u; ++i)
         {
