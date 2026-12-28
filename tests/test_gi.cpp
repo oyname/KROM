@@ -3348,6 +3348,9 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
+        { "probe_sobol.ps", "#define SC_PROBE_SOBOL 1\n#define SC_GATHER_RAYS 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "diffuse_filter.ps", "#define SC_DIFFUSE_FILTER 1\n#define SC_GATHER_FILTER 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "blocker.cs", "#define SC_MOVING_SHADOWS 1\n#define SC_KERNEL_RESOLVE 1\n#include \"surface_cache_update.hlsl\"\n", assets::ShaderStage::Compute },
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },
         { "surface_cache_fullscreen.vs", sc::kFullscreenVsHlsl, assets::ShaderStage::Vertex },

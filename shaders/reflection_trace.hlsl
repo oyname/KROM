@@ -242,7 +242,9 @@ float4 MirrorResolve(int2 pixel, float3 planePoint, float3 planeN, float3 hitPoi
     // newly visible surface. Confidence remains that of the current ray.
     if (any(abs(previous - value) > 0.025f))
         return value;
-    return float4(lerp(value.rgb, previous.rgb, 0.25f), value.a);
+    const float travel = length(uv * screenSize.xy - (float2(pixel) + 0.5f));
+    const float reuse = 0.25f * (1.f - smoothstep(0.5f, 6.f, travel));
+    return float4(lerp(value.rgb, previous.rgb, reuse), value.a);
 }
 #endif
 #endif

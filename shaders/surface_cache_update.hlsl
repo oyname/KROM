@@ -1179,8 +1179,14 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const uint stored = gAccum[a + SC_ACCUM_DIRECT];
         // A hard lighting change clears confidence even for cells skipped by
         // this frame's allocation. Their first regular update replaces stale RGB.
+        float historyWeight = (float)points / (float)(SC_DIRECT_FRAMES * SC_DIRECT_POINTS);
+#ifdef SC_MOVING_SHADOWS
+        // Keep some history even on a moving shadow. The BVH's resting flag
+        // also covers newly inserted objects and the settling period.
+        if (scUnsettledBlocker) historyWeight = max(historyWeight, 0.35f);
+#endif
         const float3 direct = cell.w != 0u && stored != 0u
-            ? lerp(ScUnpackRgb9e5(stored), now, (float)points / (float)(SC_DIRECT_FRAMES * SC_DIRECT_POINTS)) : now;
+            ? lerp(ScUnpackRgb9e5(stored), now, historyWeight) : now;
         // Never 0: that means "not known yet" (exponent 1 with no mantissa is black).
         const uint nextDirect = max(ScPackRgb9e5(min(direct, SC_MAX_DIRECT)), 1u << 27u);
 #ifdef KROM_OPT_SURFACE_CACHE

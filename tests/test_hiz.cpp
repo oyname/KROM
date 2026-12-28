@@ -522,7 +522,6 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
 void TestSsrRayComputeFits(test::TestContext& ctx)
 {
     using namespace engine::renderer::addons::ssr;
-#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
     engine::renderer::FrameConstants a{};
     a.cameraForward[2] = 1.f;
     auto b = a;
@@ -537,7 +536,6 @@ void TestSsrRayComputeFits(test::TestContext& ctx)
     b = a;
     b.projMatrix[5] = 0.25f;
     CHECK(ctx, !SsrMirrorCameraContinuous(a, b));
-#endif
     const uint64_t minimum = 128ull << 20u;   // Vulkan's guaranteed maxStorageBufferRange
     CHECK(ctx, SsrRayComputeFits(3840u, 2160u, minimum));
     CHECK(ctx, SsrRayComputeFits(4096u, 4096u, minimum));    // exactly 128 MiB

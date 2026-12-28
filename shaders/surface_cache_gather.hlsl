@@ -586,6 +586,33 @@ uint ScProbeSeed(int2 probe)
 // with the cycle that error moved along with the view (0.61 -> 1.05 of 255).
 static const uint SC_PROBE_REST_CYCLE = 8u;   // a power of two
 
+#ifdef SC_PROBE_SOBOL
+// Interleave the three low bits of the two screen-probe coordinates.
+// XOR with time permutes the 64 samples within a tile without collisions.
+uint ScSpread3(uint x)
+{
+    return (x & 1u) | ((x & 2u) << 1u) | ((x & 4u) << 2u);
+}
+
+float2 ScSobolOffset(uint2 probe, uint frame)
+{
+    const uint order = ScSpread3(probe.x) | (ScSpread3(probe.y) << 1u);
+    const uint index = (frame << 6u) | (order ^ (frame & 63u));
+    const uint x = reversebits(index);
+    // Second Sobol dimension, direction numbers v[i+1] = v[i] ^ (v[i] >> 1).
+    // The five masked shifts apply the binary Pascal matrix in parallel.
+    uint y = x;
+    y ^= (y & 0x55555555u) << 1u;
+    y ^= (y & 0x33333333u) << 2u;
+    y ^= (y & 0x0f0f0f0fu) << 4u;
+    y ^= (y & 0x00ff00ffu) << 8u;
+    y ^= (y & 0x0000ffffu) << 16u;
+    const uint tile = ScPcg((probe.x >> 3u) ^ ScPcg(probe.y >> 3u));
+    const uint2 shifted = uint2(x, y) ^ uint2(tile, ScPcg(tile ^ 0x82ca1379u));
+    return float2(shifted >> 8u) * (1.0f / 16777216.0f);
+}
+#endif
+
 uint ScProbeSequenceIndex()
 {
     return scGatherFrame & (ScGatherCameraRests() ? SC_PROBE_REST_CYCLE - 1u : 4095u);
@@ -637,10 +664,14 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // the same for all texels of a probe and new every frame (Lumen:
     // GetProbeTexelCenter, blue noise per tile; here the R2 sequence from a
     // start per probe, repeated while the camera rests: ScProbeSequenceIndex).
+#ifdef SC_PROBE_SOBOL
+    const float2 even2 = ScSobolOffset(uint2(probe), ScProbeSequenceIndex());
+#else
     uint probeSeed = ScProbeSeed(probe) ^ 0x68E31DA4u;
     const float2 start2 = float2(ScRandom(probeSeed), ScRandom(probeSeed));
     const float index = (float)ScProbeSequenceIndex();
     const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
+#endif
     const float3 dir = ScEquiAreaDirection((float2(rayCoord) + even2) / mipSize);
     // Below the probe's plane: no ray (Lumen's BRDF PDF culls these directions).
     if (dot(dir, n) <= 0.0f)
@@ -1418,8 +1449,19 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         const float w = ((o.x != 0 && o.y != 0) ? 0.5f : 0.75f) * (1.0f - plane / tolerance) *
                         clamp((tapLength + 1.0f) / (centreLength + 1.0f), 0.25f, 4.0f) *
                         (1.0f - smoothstep(0.5f * planeLimit, planeLimit, plane));
+#ifdef SC_DIFFUSE_FILTER
+        // Filter irradiance before albedo. Limit cross-edge leakage of a
+        // bright neighbour on new surfaces while keeping flat walls smooth.
+        const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+        const float contrast = abs(dot(t.rgb - centre.rgb, luma)) /
+                               max(0.05f, dot(t.rgb + centre.rgb, luma));
+        const float diffuseWeight = w / (1.0f + 4.0f * contrast * contrast);
+        sum += t.rgb * diffuseWeight;
+        weight += diffuseWeight;
+#else
         sum += t.rgb * w;
         weight += w;
+#endif
     }
     return float4(ScGatherClampToFast(sum / weight, pixel, P, n, tolerance), centre.a);
 }

@@ -70,9 +70,7 @@ inline constexpr FrameParameterBlockDesc kSsrFrameParameterBlock{"krom-ssr", 7u,
 // GTAO is off, SSR creates it.
 inline constexpr std::string_view kSceneCompositeResource = "GTAOComposite";
 
-#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
 [[nodiscard]] bool SsrMirrorCameraContinuous(const FrameConstants& last, const FrameConstants& now) noexcept;
-#endif
 
 struct SsrGpuResources
 {
@@ -105,7 +103,6 @@ struct SsrGpuResources
     ShaderHandle   psPackedFilter;
     PipelineHandle pipelinePackedFilter;
 #endif
-#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
     // Only reuse consecutive, same-view frames. Interleaved views keep tracing
     // normally without borrowing each other's reflected objects.
     struct MirrorHistory
@@ -118,7 +115,6 @@ struct SsrGpuResources
         FrameConstants camera{};
         PipelineHandle pipeline{};
     } mirror;
-#endif
     BufferHandle   rayResult;
     BufferHandle   rayList;
     BufferHandle   rayArgs;

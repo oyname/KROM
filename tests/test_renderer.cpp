@@ -1520,7 +1520,14 @@ static void TestTaaRecipeAndShaders(test::TestContext& ctx)
     }
 
     const std::string skinned = std::string("#define KROM_SKINNED\n") + TaaMotionVertexShaderHlsl();
+    const std::string depth = "#define TAA_DEPTH_HISTORY 1\n";
+    const std::string resolve = depth + TaaResolvePixelShaderHlsl();
+    const std::string motion = depth + TaaMotionPixelShaderHlsl();
+    const std::string debug = depth + "#define TAA_DEBUG 3\n" + TaaResolvePixelShaderHlsl();
     const struct { const char* name; const char* source; assets::ShaderStage stage; } shaders[] = {
+        { "TaaDepthPS", resolve.c_str(), assets::ShaderStage::Fragment },
+        { "TaaMotionDepthPS", motion.c_str(), assets::ShaderStage::Fragment },
+        { "TaaDebugPS", debug.c_str(), assets::ShaderStage::Fragment },
         { "TaaResolvePS", TaaResolvePixelShaderHlsl(), assets::ShaderStage::Fragment },
         { "TaaCopyPS", TaaCopyPixelShaderHlsl(), assets::ShaderStage::Fragment },
         { "TaaMotionVS", TaaMotionVertexShaderHlsl(), assets::ShaderStage::Vertex },

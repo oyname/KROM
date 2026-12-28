@@ -22,6 +22,7 @@
 #include <bit>
 #include <array>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 
 namespace engine::renderer::addons::surface_cache {
@@ -394,6 +395,16 @@ ShaderHandle CompileShader(IDevice& device, assets::ShaderTargetProfile target, 
     asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     asset.entryPoint     = "main";
     asset.sourceCode     = source;
+    const auto option = [](const char* key) {
+        const char* v = std::getenv(key);
+        return v && std::strcmp(v, "1") == 0;
+    };
+    if (option("KROM_PROBE_SOBOL") && (std::strstr(source, "SC_GATHER_RAYS") || std::strstr(source, "ddgi_screen.hlsl")))
+        asset.sourceCode.insert(0, "#define SC_PROBE_SOBOL 1\n");
+    if (option("KROM_MOVING_SHADOWS") && std::strstr(source, "SC_KERNEL_RESOLVE"))
+        asset.sourceCode.insert(0, "#define SC_MOVING_SHADOWS 1\n");
+    if (option("KROM_SEPARATE_FILTERS") && std::strstr(source, "SC_GATHER_FILTER"))
+        asset.sourceCode.insert(0, "#define SC_DIFFUSE_FILTER 1\n");
     const ShaderStageMask mask = stage == assets::ShaderStage::Vertex ? ShaderStageMask::Vertex
                                : stage == assets::ShaderStage::Compute ? ShaderStageMask::Compute
                                : ShaderStageMask::Fragment;
@@ -406,7 +417,7 @@ ShaderHandle CompileShader(IDevice& device, assets::ShaderTargetProfile target, 
     }
     if (!compiled.bytecode.empty())
         return device.CreateShaderFromBytecode(compiled.bytecode.data(), compiled.bytecode.size(), mask, debugName);
-    return device.CreateShaderFromSource(compiled.sourceText.empty() ? source : compiled.sourceText, mask,
+    return device.CreateShaderFromSource(compiled.sourceText.empty() ? asset.sourceCode : compiled.sourceText, mask,
                                          compiled.entryPoint.empty() ? "main" : compiled.entryPoint.c_str(), debugName);
 }
 
@@ -1158,7 +1169,6 @@ bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCac
     const auto scene = purpose == TracePurpose::Reflections ? world.scene->gpu : world.scene->GiGpu();
     const uint32_t flags = withFarField ? BindFarField(cmd, bindings, stage) : 0u;
     SurfaceCacheConstants c = MakeCacheConstants(res, world, width, height, flags);
-#if defined(KROM_EXPERIMENT_MIRROR_MOTION)
     if (purpose == TracePurpose::Reflections && stage == ShaderStageMask::Compute)
     {
         // Reflection rays do not use final gather. Reuse its view fields.
@@ -1167,9 +1177,6 @@ bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCac
         if (previousMirror)
             std::copy_n(previousMirror->viewProjMatrix, 16u, c.prevViewProj);
     }
-#else
-    (void)previousMirror;
-#endif
     c.tlasNodeCount = scene.tlasNodeCount;
     c.gatherMaxRayRadiance = MaxRayRadiance(res.settings);
     const BufferHandle cb = NextConstants(*ec.device, res, &c, sizeof(c));
