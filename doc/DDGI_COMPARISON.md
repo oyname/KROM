@@ -64,3 +64,28 @@ In der lokalen Testkopie von Room 2 stand „wuerfel Kopie“ bei (−5,71, 1,32
 | Testgitter | 0,12 | 116,4 |
 
 Der FPS-Abstand liegt innerhalb der Messstreuung. Diese Messung gilt nur für die Editoransicht. Die beiden Varianten verteilen das Licht sichtbar unterschiedlich. Ein breiter heller Übergang bleibt bestehen. Die Kontrolle ohne Emission diente nur zur Eingrenzung des Problems. Das Material blieb im Projekt unverändert. Die Freigabe steht aus, insbesondere für DirectX 11, bewegte Objekte, Reflexionen, Drehungen und die Ränder des Gitters. Die Skripte für Spieler und Würfel waren im isolierten Editorlauf nicht aktiv.
+
+## Hybridversuch mit DDGI und Bildschirmproben
+
+Im Build mit `KROM_WITH_DDGI=ON` den Editor wie folgt starten und DDGI auswählen.
+
+```sh
+KROM_DDGI_HYBRID=1 ./out/linux/bin/krom_editor_vulkan
+```
+
+Der Versuch ist standardmäßig aus. Er aktiviert das Testgitter automatisch. Am Rand und außerhalb des Gitters ergänzen Bildschirmproben das Licht. Bei fehlender Abdeckung hilft der Surface Cache. Die Bildschirmproben übernehmen frühere Werte derselben Kachel nur bei ähnlicher Position und Normale. Eine Reprojektion bei Kamerabewegungen fehlt.
+
+Bei 1244 × 672 sind es bis zu 1456 zusätzliche Proben mit je 16 Strahlen. Himmel und der innere Gitterbereich werden übersprungen. Die Obergrenze beträgt 23 296 zusätzliche Primärstrahlen neben den 65 536 des Gitters. Die Zahl der tatsächlich aktiven Proben wurde nicht erfasst.
+
+Vulkan, GTX 1660 SUPER, Release-Editor, 1244 × 672, GI High, MSAA 2×, TAA, GTAO und SSR. Je Szene und Modus ein Durchgang mit sieben Sekunden Aufwärmzeit und drei Messfenstern von je drei Sekunden. FPS als Median. Sechs Aufnahmen in Ruhe, 20 seitliche Kameraschritte um je 0,015 mit einer Aufnahme nach jedem vierten Schritt und acht Aufnahmen nach Stopp. Δ bezeichnet die mittlere absolute Änderung pro RGB-Kanal (0 bis 255) zwischen aufeinanderfolgenden Aufnahmen nach dem Stopp. Messfelder auf der Kugel (120 × 96 ab 403, 382) und an der Wand (150 × 104 ab 553, 278).
+
+| Verfahren | Auto FPS | Room 2 FPS | Δ Kugel | Δ Wand |
+|---|---:|---:|---:|---:|
+| Radiance Cascades | 96,34 | 102,69 | 0,0443 | 0,1380 |
+| Screen Probes | 96,22 | 96,37 | 0,0192 | 0,2065 |
+| DDGI | 126,36 | 122,55 | 0,0594 | 6,3072 |
+| DDGI Testgitter | 130,27 | 125,49 | 0,0669 | 0,0363 |
+| Hybrid mit 8 Strahlen (separater Versuch) | 125,72 | 122,72 | 0,0518 | 0,0366 |
+| Hybrid mit 16 Strahlen | 125,00 | 131,59 | 0,0440 | 0,0847 |
+
+Die großen Stufen auf der Kugel verschwinden im Hybridversuch weitgehend. Ein schmaler Rand bleibt sichtbar. Boden und Schatten ändern ihre Helligkeit. In Room 2 bleibt der helle Streifen an der Wand bestehen. Dort schwankten die Hybridmessungen zwischen 119,7 und 134,5 FPS. Ein Gewinn gegenüber dem Testgitter lässt sich daraus nicht sicher ableiten. Im Auto-Test sank der Median gegenüber dem Testgitter um 4 %. Die Aufnahmezeitpunkte waren nicht exakt synchronisiert. Die Freigabe bleibt offen. DirectX 11, kontrolliert bewegte Objekte, Reflexionen bei Bewegung, Kameradrehungen und große gleichmäßige Böden sind noch zu prüfen.

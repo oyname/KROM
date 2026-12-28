@@ -40,6 +40,63 @@ uint Address(int3 cell)
     return 7u * (p.x + 16u * (p.y + 8u * p.z));
 }
 
+#if !defined(DDGI_TRACE) || defined(DDGI_HYBRID)
+#ifdef SC_APPLY_MSAA
+Texture2DMS<float> zBuffer : register(t8);
+#else
+Texture2D<float> zBuffer : register(t8);
+#endif
+float Depth(int2 p)
+{
+#ifdef SC_APPLY_MSAA
+    return zBuffer.Load(p, 0);
+#else
+    return zBuffer.Load(int3(p, 0));
+#endif
+}
+
+float3 Position(int2 p, float z)
+{
+    float2 center = float2(p) + 0.5f;
+#ifdef SC_APPLY_MSAA
+    center += zBuffer.GetSamplePosition(0);
+#endif
+    const float2 uv = center / float2(scViewportWidth, scViewportHeight);
+    const float4 v = mul(invViewProjMatrix, float4(uv * float2(2,-2) + float2(-1,1), z, 1));
+    return v.xyz / v.w;
+}
+
+float3 Tangent(int2 p, int2 stepDir, float z, float3 pos)
+{
+    const int2 end = int2(scViewportWidth, scViewportHeight) - 1;
+    const int2 l = max(p - stepDir, 0), r = min(p + stepDir, end);
+    const float a = Depth(l), b = Depth(r);
+    const bool useR = all(p >= stepDir) && (b <= 0.0f || abs(a-z) < abs(b-z)) ? false : any(r != p);
+    return useR ? Position(r,b) - pos : pos - Position(l,a);
+}
+
+float3 SurfaceNormal(int2 p, float z, float3 world, float3 eye)
+{
+    float3 n = cross(Tangent(p,int2(1,0),z,world), Tangent(p,int2(0,1),z,world));
+    n = dot(n,n) > 1e-14f ? normalize(n) : eye;
+    return dot(n,eye) < 0.0f ? -n : n;
+}
+#endif
+
+#ifdef DDGI_HYBRID
+// Match ScreenCount in DdgiFeature.cpp. Increase spacing on large targets
+// instead of truncating the last rows. Each probe owns two uint4 records.
+uint ScreenSpacing()
+{
+    return max(24u, max((scViewportWidth + 79u) / 80u, (scViewportHeight + 49u) / 50u));
+}
+uint2 ScreenTiles(uint stepSize)
+{
+    return (uint2(scViewportWidth, scViewportHeight) + stepSize - 1u) / stepSize;
+}
+uint ScreenSlot(uint tile) { return 2048u * 13u + tile * 2u; }
+#endif
+
 #ifdef DDGI_TRACE
 KROM_BUFFER_SRV(StructuredBuffer<float4>, materials, 10);
 RWStructuredBuffer<uint4> nextField : register(u0);
@@ -86,10 +143,81 @@ float4 ProbeRay(float3 o, float3 d)
     return float4(light, distance);
 }
 
+#ifdef DDGI_HYBRID
+// Sample visible surfaces at the grid boundary and beyond. The extra margin
+// brings history up to date before the blend starts at 5.8 cells.
+void TraceScreenProbe(uint tile, uint lane)
+{
+    const uint base = ScreenSlot(tile);
+    const uint stepSize = ScreenSpacing();
+    const uint columns = ScreenTiles(stepSize).x;
+    const uint2 centre = uint2(tile % columns, tile / columns) * stepSize + stepSize / 2u;
+    const int2 p = int2(min(centre, uint2(scViewportWidth, scViewportHeight) - 1u));
+    const float z = Depth(p);
+    const float3 world = Position(p, z);
+    const float3 a = abs(world - GridCentre()) / Spacing;
+    if (z <= 0.0f || max(max(a.x, a.z), a.y * (7.0f / 3.0f)) < 4.8f)
+    {
+        if (lane == 0u)
+        {
+            nextField[base] = 0u;
+            nextField[base + 1u] = 0u;
+        }
+        return;
+    }
+    const float3 eye = normalize(cameraPositionWS.xyz - world);
+    const float3 n = SurfaceNormal(p, z, world, eye);
+    // Cosine-weighted hemisphere, R2 sequence with a separate shift per tile.
+    const uint rayCount = 16u;
+    if (lane < rayCount)
+    {
+        const uint index = scFrame * rayCount + lane;
+        const uint2 shift = uint2(ScPcg(tile), ScPcg(tile + 32571u));
+        const uint2 bits = shift + index * uint2(3242174889u, 2447445414u);
+        const float2 uv = float2(bits >> 8u) / 16777216.0f;
+        const float3 t = normalize(cross(n, abs(n.x) > 0.5f ? float3(0,1,0) : float3(1,0,0)));
+        const float3 b = cross(n, t);
+        const float angle = uv.y * 2.0f * SC_PI;
+        const float3 d = n * sqrt(1.0f - uv.x) + sqrt(uv.x) * (cos(angle) * t + sin(angle) * b);
+        samples[lane] = ProbeRay(world + n * 0.004f, d);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane != 0u) return;
+
+    float3 light = 0.0f;
+    [unroll] for (uint j = 0u; j < rayCount; ++j) light += samples[j].rgb;
+    light *= SC_PI / float(rayCount);
+    uint age = 1u;
+#ifdef DDGI_HISTORY
+    // Same tile only. Reject the old estimate at disocclusions, large
+    // camera steps, and changes of surface orientation.
+    const uint4 prev = field[base];
+    const uint4 value = field[base + 1u];
+    const float3 delta = asfloat(prev.xyz) - world;
+    const float reach = max(0.06f, 0.026f * length(cameraPositionWS.xyz - world));
+    if (value.w != 0u && dot(ScOctDecode(prev.w), n) > 0.95f &&
+        length(delta) < reach && abs(dot(n, delta)) < 0.25f * reach)
+    {
+        age = min(value.w + 1u, 48u);
+        light = lerp(asfloat(value.xyz), light, rcp(float(age)));
+    }
+#endif
+    nextField[base] = uint4(asuint(world), ScOctEncode(n));
+    nextField[base + 1u] = uint4(asuint(light), age);
+}
+#endif
+
 [numthreads(32, 1, 1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     const uint id = group.x;
+#ifdef DDGI_HYBRID
+    if (id >= 2048u)
+    {
+        TraceScreenProbe(id - 2048u, lane);
+        return;
+    }
+#endif
     const int3 cell = GridMin() + int3(id & 15u, (id >> 4u) & 7u, id >> 7u);
     const uint base = Address(cell);
     // Eight interleaved Fibonacci sets. Their phase is tied to world space.
@@ -171,40 +299,6 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     nextField[base + 1u + lane] = uint4(asuint(irradiance), f32tof16(depth.x) | (f32tof16(depth.y) << 16u));
 }
 #else
-#ifdef SC_APPLY_MSAA
-Texture2DMS<float> zBuffer : register(t8);
-#else
-Texture2D<float> zBuffer : register(t8);
-#endif
-float Depth(int2 p)
-{
-#ifdef SC_APPLY_MSAA
-    return zBuffer.Load(p, 0);
-#else
-    return zBuffer.Load(int3(p, 0));
-#endif
-}
-
-float3 Position(int2 p, float z)
-{
-    float2 center = float2(p) + 0.5f;
-#ifdef SC_APPLY_MSAA
-    center += zBuffer.GetSamplePosition(0);
-#endif
-    const float2 uv = center / float2(scViewportWidth, scViewportHeight);
-    const float4 v = mul(invViewProjMatrix, float4(uv * float2(2,-2) + float2(-1,1), z, 1));
-    return v.xyz / v.w;
-}
-
-float3 Tangent(int2 p, int2 stepDir, float z, float3 pos)
-{
-    const int2 end = int2(scViewportWidth, scViewportHeight) - 1;
-    const int2 l = max(p - stepDir, 0), r = min(p + stepDir, end);
-    const float a = Depth(l), b = Depth(r);
-    const bool useR = all(p >= stepDir) && (b <= 0.0f || abs(a-z) < abs(b-z)) ? false : any(r != p);
-    return useR ? Position(r,b) - pos : pos - Position(l,a);
-}
-
 float3 ReadIrradiance(uint base, float3 n)
 {
     const uint display = 7u * 2048u + (base / 7u) * 6u;
@@ -253,6 +347,36 @@ float4 SurfaceLight(float3 world, float3 n)
     return sum;
 }
 
+#ifdef DDGI_HYBRID
+float4 ScreenGather(int2 pixel, float3 world, float3 n)
+{
+    const uint stepSize = ScreenSpacing();
+    const float2 coord = (float2(pixel) - float(stepSize / 2u)) / float(stepSize);
+    const int2 corner = int2(floor(coord));
+    const float2 f = frac(coord);
+    const int2 size = int2(ScreenTiles(stepSize));
+    const float dist = max(0.01f, length(world - cameraPositionWS.xyz));
+    float4 sum = 0.0f;
+    [loop] for (uint j = 0u; j < 4u; ++j)
+    {
+        const int2 off = int2(j & 1u, j >> 1u);
+        const int2 tile = clamp(corner + off, 0, size - 1);
+        const uint base = ScreenSlot(uint(tile.y * size.x + tile.x));
+        const uint4 entry = field[base + 1u];
+        if (entry.w == 0u) continue;
+        const uint4 anchor = field[base];
+        const float3 m = ScOctDecode(anchor.w);
+        const float3 delta = asfloat(anchor.xyz) - world;
+        const float2 weight = lerp(1.0f - f, f, float2(off));
+        // Symmetric plane distance retains neighbours along smooth curves.
+        float w = weight.x * weight.y * smoothstep(0.55f, 0.94f, dot(m, n));
+        w *= 1.0f - smoothstep(0.003f, 0.015f, abs(dot(n + m, delta)) / dist);
+        sum += float4(asfloat(entry.xyz), 1.0f) * w;
+    }
+    return sum;
+}
+#endif
+
 float4 main(float4 screen : SV_POSITION) : SV_Target
 {
     const int2 p = int2(screen.xy);
@@ -260,9 +384,7 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
     if (z <= 0.0f) return 0.0f;
     const float3 world = Position(p,z);
     const float3 eye = normalize(cameraPositionWS.xyz - world);
-    float3 n = cross(Tangent(p,int2(1,0),z,world), Tangent(p,int2(0,1),z,world));
-    n = dot(n,n) > 1e-14f ? normalize(n) : eye;
-    if (dot(n,eye) < 0.0f) n = -n;
+    const float3 n = SurfaceNormal(p, z, world, eye);
     const float3 biased = world + 0.25f*n + 0.025f*eye;
     const int3 corner = int3(floor((biased - Offset) / Spacing));
     const float3 f = frac((biased - Offset) / Spacing);
@@ -295,7 +417,17 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
     float3 light = sum.rgb / max(sum.a, 1e-6f);
     if (fade > 0.0f || sum.a < 1e-5f)
     {
+#ifdef DDGI_HYBRID
+        float4 cached = ScreenGather(p, world, n);
+        [branch] if (cached.a < 0.35f)
+        {
+            const float4 fallback = SurfaceLight(world, n);
+            if (fallback.a > 1e-6f)
+                cached += float4(fallback.rgb / fallback.a, 1.0f) * (0.35f - cached.a);
+        }
+#else
         const float4 cached = SurfaceLight(world, n);
+#endif
         if (cached.a > 1e-6f)
             light = lerp(light, cached.rgb / cached.a, sum.a < 1e-5f ? 1.0f : fade);
         else if (sum.a < 1e-5f) return 0.0f;

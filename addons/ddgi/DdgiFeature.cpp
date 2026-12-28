@@ -18,26 +18,39 @@ namespace sc = surface_cache;
 constexpr uint32_t kProbes = 16 * 8 * 16;
 constexpr uint32_t kProbeSlot = 6;
 constexpr uint32_t kLobes = 6;
+// Match ScreenSpacing in ddgi.hlsl. Bound the scratch area even for UHD views.
+constexpr uint32_t kMaxColumns = 80, kMaxRows = 50;
+constexpr uint32_t ScreenCount(uint32_t w, uint32_t h)
+{
+    const auto step = std::max({24u, (w + kMaxColumns - 1) / kMaxColumns,
+                                (h + kMaxRows - 1) / kMaxRows});
+    return ((w + step - 1) / step) * ((h + step - 1) / step);
+}
+static_assert(ScreenCount(1244, 672) == 1456);
+static_assert(ScreenCount(3840, 2160) <= kMaxColumns * kMaxRows);
 
 struct View
 {
     std::weak_ptr<sc::SurfaceCacheViewState> owner;
     BufferHandle buffers[2]{};
     uint32_t index = 0;
+    uint32_t width = 0, height = 0;
+    bool msaa = false;
     bool valid = false;
 };
 
-// One grid per output. A recycled view starts without history. Both buffers
-// are written in full, including the world-space key for each ring slot.
+// One grid per output. A recycled view starts without history. The screen
+// probes follow the grid data in the same ping-pong buffers.
 struct State
 {
     std::weak_ptr<sc::SurfaceCacheGpuResources> cache;
     IDevice* device = nullptr;
-    ShaderHandle vs{}, cs[2]{}, ps[2]{};
-    PipelineHandle trace[2]{}, output[2]{};
+    ShaderHandle vs{}, cs[4]{}, ps[2]{};
+    PipelineHandle trace[4]{}, output[2]{};
     std::array<View, 2> views{};
     bool ready = false;
     bool failed = false;
+    bool hybrid = false;
 
     void Release()
     {
@@ -49,18 +62,20 @@ struct State
                 if (b.IsValid()) device->DestroyBuffer(b);
             view = {};
         }
-        for (auto& list : {trace, output})
-            for (unsigned i = 0; i < 2; ++i)
+        const auto destroy = [this](auto& pipelines, auto& shaders) {
+            for (auto& handle : pipelines)
             {
-                if (list[i].IsValid()) device->DestroyPipeline(list[i]);
-                list[i] = {};
+                if (handle.IsValid()) device->DestroyPipeline(handle);
+                handle = {};
             }
-        for (auto& list : {cs, ps})
-            for (unsigned i = 0; i < 2; ++i)
+            for (auto& handle : shaders)
             {
-                if (list[i].IsValid()) device->DestroyShader(list[i]);
-                list[i] = {};
+                if (handle.IsValid()) device->DestroyShader(handle);
+                handle = {};
             }
+        };
+        destroy(trace, cs);
+        destroy(output, ps);
         if (vs.IsValid()) device->DestroyShader(vs);
         vs = {};
     }
@@ -70,28 +85,41 @@ struct State
         using Stage = assets::ShaderStage;
         vs = sc::CompileSurfaceCacheShader(*device, Stage::Vertex, sc::kFullscreenVsHlsl, "ddgi.vs");
         if (!vs.IsValid()) return false;
-        const char* setting = std::getenv("KROM_DDGI_FORWARD_GRID");
-        const bool forwardGrid = setting && std::string_view(setting) == "1";
-        const std::string prefix = forwardGrid ? "#define DDGI_FORWARD_GRID 1\n" : "";
+        const auto enabled = [](const char* key) {
+            const char* value = std::getenv(key);
+            return value && std::string_view(value) == "1";
+        };
+        hybrid = enabled("KROM_DDGI_HYBRID");
+        const bool forwardGrid = hybrid || enabled("KROM_DDGI_FORWARD_GRID");
+        std::string prefix = forwardGrid ? "#define DDGI_FORWARD_GRID 1\n" : "";
+        if (hybrid) prefix += "#define DDGI_HYBRID 1\n";
         if (forwardGrid) Debug::Log("DDGI: experimental forward grid enabled");
+        static constexpr const char* names[] = {
+            "ddgi_init.cs", "ddgi_update.cs", "ddgi_init_ms.cs", "ddgi_update_ms.cs"};
+        for (unsigned i = 0; i < (hybrid ? 4u : 2u); ++i)
+        {
+            const auto source = prefix + "#define DDGI_TRACE 1\n" +
+                ((i & 1u) ? "#define DDGI_HISTORY 1\n" : "") +
+                ((i & 2u) ? "#define SC_APPLY_MSAA 1\n" : "") + "#include \"ddgi.hlsl\"\n";
+            cs[i] = sc::CompileSurfaceCacheShader(*device, Stage::Compute, source.c_str(), names[i]);
+            if (!cs[i].IsValid()) return false;
+            trace[i] = sc::CreateSurfaceCacheCompute(*device, cs[i], names[i]);
+            if (!trace[i].IsValid()) return false;
+        }
         for (unsigned i = 0; i < 2; ++i)
         {
-            const char* compute = i ? "ddgi_update.cs" : "ddgi_init.cs";
             const char* fragment = i ? "ddgi_ms.ps" : "ddgi.ps";
-            const auto traceSource = prefix + "#define DDGI_TRACE 1\n" +
-                (i ? "#define DDGI_HISTORY 1\n" : "") + "#include \"ddgi.hlsl\"\n";
-            const auto outputSource = prefix + (i ? "#define SC_APPLY_MSAA 1\n" : "") +
+            const auto source = prefix + (i ? "#define SC_APPLY_MSAA 1\n" : "") +
                 "#include \"ddgi.hlsl\"\n";
-            cs[i] = sc::CompileSurfaceCacheShader(*device, Stage::Compute, traceSource.c_str(), compute);
-            ps[i] = sc::CompileSurfaceCacheShader(*device, Stage::Fragment, outputSource.c_str(), fragment);
-            if (!cs[i].IsValid() || !ps[i].IsValid()) return false;
-            trace[i] = sc::CreateSurfaceCacheCompute(*device, cs[i], compute);
+            ps[i] = sc::CompileSurfaceCacheShader(*device, Stage::Fragment, source.c_str(), fragment);
+            if (!ps[i].IsValid()) return false;
             output[i] = sc::CreateSurfaceCacheFullscreen(*device, vs, ps[i], fragment, Format::RGBA32_FLOAT);
-            if (!trace[i].IsValid() || !output[i].IsValid()) return false;
+            if (!output[i].IsValid()) return false;
         }
         BufferDesc desc{};
         desc.stride = 16;
-        desc.byteSize = kProbes * (2 * kLobes + 1) * desc.stride;
+        const uint32_t screenWords = hybrid ? 2 * kMaxColumns * kMaxRows : 0;
+        desc.byteSize = (kProbes * (2 * kLobes + 1) + screenWords) * desc.stride;
         desc.type = BufferType::Structured;
         desc.usage = ResourceUsage::ShaderResource | ResourceUsage::UnorderedAccess;
         desc.access = MemoryAccess::GpuOnly;
@@ -103,6 +131,7 @@ struct State
                 b = device->CreateBuffer(desc);
                 if (!b.IsValid()) return false;
             }
+        if (hybrid) Debug::Log("DDGI: hybrid screen probes enabled");
         Debug::Log("DDGI: ready, %u probes, 32 rays per probe", kProbes);
         return true;
     }
@@ -128,18 +157,26 @@ struct State
         auto& view = ForView(frame->view);
         auto& cmd = *ec.cmd;
         const auto stage = update ? ShaderStageMask::Compute : ShaderStageMask::Fragment;
+        const auto depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameResources::OpaqueDepth);
         if (update)
         {
-            const bool history = view.valid && frame->world->grid.frame > 1;
+            const bool compatible = !hybrid || (view.width == w && view.height == h && view.msaa == msaa);
+            const bool history = compatible && view.valid && frame->world->grid.frame > 1;
             view.valid = false;
-            cmd.SetPipeline(trace[history]);
+            if (hybrid && !depth.IsValid()) return;
+            view.width = w;
+            view.height = h;
+            view.msaa = msaa;
+            cmd.SetPipeline(trace[(hybrid && msaa ? 2u : 0u) + unsigned(history)]);
             if (!sc::BindSurfaceCacheForTracing(ec, *res, bindings, *frame->world, stage, w, h, true)) return;
             const auto next = view.buffers[view.index ^ 1u];
             cmd.TransitionResource(next, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
             cmd.SetUnorderedAccess(0, next, stage);
             if (history) cmd.SetShaderResource(kProbeSlot, view.buffers[view.index], stage);
             const auto part = ec.BeginGpuPart();
-            cmd.Dispatch(kProbes, 1, 1);
+            if (hybrid) cmd.SetShaderResource(TexSlots::PassSRV0, depth, stage);
+            cmd.Dispatch(kProbes + (hybrid ? ScreenCount(w, h) : 0u), 1, 1);
+            if (hybrid) cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), stage);
             ec.EndGpuPart("DDGI trace", part);
             cmd.SetUnorderedAccess(0, BufferHandle::Invalid(), stage);
             cmd.TransitionResource(next, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
@@ -148,7 +185,6 @@ struct State
         }
         else
         {
-            const auto depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameResources::OpaqueDepth);
             if (!view.valid || !depth.IsValid()) return;
             cmd.SetPipeline(output[msaa]);
             if (!sc::BindSurfaceCacheForTracing(ec, *res, bindings, *frame->world, stage, w, h, false)) return;
