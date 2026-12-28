@@ -1181,7 +1181,8 @@ void TestScRayDistribution(test::TestContext& ctx)
     cs.stage = assets::ShaderStage::Compute;
     cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     cs.entryPoint = "main";
-    cs.sourceCode = R"(#include "surface_cache_update.hlsl"
+    cs.sourceCode = R"(#define SC_GROUP_CELL_RAYS 1
+#include "surface_cache_update.hlsl"
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -1200,9 +1201,14 @@ void main(uint3 id : SV_DispatchThreadID)
     // At higher pressure the visible gap rotates, leaving room for
     // pending resolves. No cell may exceed 32 samples or miss both frames.
     const uint2 crowded = ScRaySplit(1920u, 72u, 7u, 32u);
+    // Each logical ID must still occur exactly once, including the final
+    // short row. Pending rays in this saturated case stay contiguous.
+    const uint width = ScVisibleWidth(crowded.x, 72u, 7u, 32u);
+    const uint mapped = r < crowded.x ? ScGroupCellRay(r, crowded.x, width) : r;
+    InterlockedAdd(gCellKeys[712u + min(mapped, 1920u)], 1u);
     [unroll] for (uint j = 0u; j < 2u; ++j)
     {
-        const uint ix = ScRayListIndex(r, j + 1u, 72u, 7u, 32u, crowded);
+        const uint ix = ScRayListIndex(mapped, j + 1u, 72u, 7u, 32u, crowded);
         InterlockedAdd(gCellKeys[552u + j * 80u + min(ix, 79u)], 1u);
     }
     // 1920 rays, 60 visible, 7 hit cells. The reserve of 15 rays
@@ -1217,8 +1223,11 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 }
 )";
-    RunGiUintPair(ctx, cs, 8u + 8u * 68u + 2u * 80u, 30u, [&](const uint32_t* result, const uint32_t*)
+    RunGiUintPair(ctx, cs, 8u + 8u * 68u + 2u * 80u + 1921u, 30u, [&](const uint32_t* result, const uint32_t*)
     {
+        for (uint32_t r = 0; r < 1920u; ++r)
+            CHECK_EQ(ctx, result[712u + r], 1u);
+        CHECK_EQ(ctx, result[712u + 1920u], 0u);
         CHECK_EQ(ctx, result[0] + result[1], 119808u);
         CHECK_EQ(ctx, result[1], 936u);
         CHECK_EQ(ctx, result[2], 3433u * 32u);
@@ -3354,6 +3363,7 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
 #endif
         { "probe_sobol.ps", "#define SC_PROBE_SOBOL 1\n#define SC_GATHER_RAYS 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
         { "diffuse_filter.ps", "#define SC_DIFFUSE_FILTER 1\n#define SC_GATHER_FILTER 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "group_cell_rays.cs", "#define SC_KERNEL_TRACE 1\n#define SC_GROUP_CELL_RAYS 1\n#include \"surface_cache_update.hlsl\"\n", assets::ShaderStage::Compute },
         { "blocker.cs", "#define SC_MOVING_SHADOWS 1\n#define SC_KERNEL_RESOLVE 1\n#include \"surface_cache_update.hlsl\"\n", assets::ShaderStage::Compute },
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },

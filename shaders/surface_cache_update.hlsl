@@ -248,6 +248,31 @@ uint2 ScRaySplit(uint budget, uint visible, uint hits, uint perCell)
     return uint2(screen, min(budget - screen, demand));
 }
 
+// The rotating window keeps at least seven eighths of the visible list.
+uint ScWindowWidth(uint count, uint visible, uint perCell)
+{
+    return max((count + perCell - 1u) / perCell, visible - visible / 8u);
+}
+
+#ifdef SC_GROUP_CELL_RAYS
+uint ScVisibleWidth(uint count, uint visible, uint hits, uint perCell)
+{
+    if (hits != 0u && count < visible * perCell && count > visible)
+        return ScWindowWidth(count, visible, perCell);
+    return visible;
+}
+
+// Transpose only complete rows. The last, short row stays in its original
+// place. Logical ray IDs (including the seed and rotation phase) are unchanged.
+uint ScGroupCellRay(uint thread, uint count, uint width)
+{
+    const uint rows = count / max(width, 1u);
+    if (rows < 2u || thread >= rows * width)
+        return thread;
+    return (thread % rows) * width + thread / rows;
+}
+#endif
+
 // A single sample also triggers a full resolve (including direct lighting).
 // Pack partial hit allocations into whole cells and rotate the window.
 // A pending cell may recur only every other frame, so advance after both
@@ -262,8 +287,11 @@ uint ScRayListIndex(uint ray, uint frame, uint visible, uint hits, uint perCell,
         // skipped cells keep their history until their next turn.
         [branch] if (hits != 0u && split.x < visible * perCell && split.x > visible)
         {
-            const uint needed = (split.x + perCell - 1u) / perCell;
-            const uint width = max(needed, visible - visible / 8u);
+#ifdef SC_GROUP_CELL_RAYS
+            const uint width = ScVisibleWidth(split.x, visible, hits, perCell);
+#else
+            const uint width = ScWindowWidth(split.x, visible, perCell);
+#endif
             const uint start = (frame * (visible - width)) % visible;
             const uint index = start + ray % width;
             return index < visible ? index : index - visible;
@@ -718,12 +746,20 @@ void main(uint3 dtid : SV_DispatchThreadID)
         gCounters[SC_COUNTER_RAYS] = onScreenRays + hitRays;
     if (dtid.x >= onScreenRays + hitRays)
         return;
+#ifdef SC_GROUP_CELL_RAYS
+    uint ray = dtid.x;
+    if (ray < onScreenRays)
+        ray = ScGroupCellRay(ray, onScreenRays, ScVisibleWidth(onScreenRays, onScreen, fromHits, raysPerCell));
+    else if (hitRays == fromHits * max(raysPerCell / 4u, 1u))
+        ray = onScreenRays + ScGroupCellRay(ray - onScreenRays, hitRays, fromHits);
+#else
     // Transpose complete allocations so adjacent lanes trace from the same
     // cell. Keep the original logical ray for the seed and the rotating
     // window. A partial allocation has no rectangular layout.
     uint ray = dtid.x;
     if (ray < onScreenRays && onScreenRays == onScreen * raysPerCell)
         ray = (ray % raysPerCell) * onScreen + ray / raysPerCell;
+#endif
     const uint listIndex = ScRayListIndex(ray, scFrame, onScreen, fromHits, raysPerCell, split);
     const uint slot = gActiveList[listIndex];
     const uint4 cell = gCellB[slot];
