@@ -15,7 +15,10 @@
 namespace engine::renderer::addons::ddgi {
 namespace {
 namespace sc = surface_cache;
-constexpr uint32_t kProbes = 16 * 8 * 16;
+constexpr uint32_t ProbeCount(uint32_t density)
+{
+    return (16u * density) * (8u * density) * (16u * density);
+}
 constexpr uint32_t kProbeSlot = 6;
 constexpr uint32_t kLobes = 6;
 // Match ScreenSpacing in ddgi.hlsl. Bound the scratch area even for UHD views.
@@ -26,6 +29,7 @@ constexpr uint32_t ScreenCount(uint32_t w, uint32_t h)
                                 (h + kMaxRows - 1) / kMaxRows});
     return ((w + step - 1) / step) * ((h + step - 1) / step);
 }
+static_assert(ProbeCount(2) + kMaxColumns * kMaxRows <= 65535u);
 static_assert(ScreenCount(1244, 672) == 1456);
 static_assert(ScreenCount(3840, 2160) <= kMaxColumns * kMaxRows);
 
@@ -48,6 +52,7 @@ struct State
     ShaderHandle vs{}, cs[4]{}, ps[2]{};
     PipelineHandle trace[4]{}, output[2]{};
     std::array<View, 2> views{};
+    uint32_t probeCount = ProbeCount(1);
     bool ready = false;
     bool failed = false;
     bool screenPrimary = false;
@@ -94,6 +99,10 @@ struct State
         hybrid = !screenPrimary && enabled("KROM_DDGI_HYBRID");
         const bool forwardGrid = screenPrimary || hybrid || enabled("KROM_DDGI_FORWARD_GRID");
         std::string prefix = forwardGrid ? "#define DDGI_FORWARD_GRID 1\n" : "";
+        const char* value = std::getenv("KROM_DDGI_DENSITY");
+        const uint32_t density = value && std::string_view(value) == "2" ? 2u : 1u;
+        probeCount = ProbeCount(density);
+        prefix += "#define DDGI_DENSITY " + std::to_string(density) + "\n";
         if (screenPrimary) prefix += "#define DDGI_SCREEN_CACHE 1\n";
         if (hybrid) prefix += "#define DDGI_HYBRID 1\n";
         if (hybrid && enabled("KROM_DDGI_THROTTLE_OFFSCREEN"))
@@ -135,7 +144,7 @@ struct State
         BufferDesc desc{};
         desc.stride = 16;
         const uint32_t screenWords = hybrid ? 2 * kMaxColumns * kMaxRows : 0;
-        desc.byteSize = (kProbes * (2 * kLobes + 1) + screenWords) * desc.stride;
+        desc.byteSize = (probeCount * (2 * kLobes + 1) + screenWords) * desc.stride;
         desc.type = BufferType::Structured;
         desc.usage = ResourceUsage::ShaderResource | ResourceUsage::UnorderedAccess;
         desc.access = MemoryAccess::GpuOnly;
@@ -149,7 +158,7 @@ struct State
             }
         if (screenPrimary) Debug::Log("DDGI: screen probes with world-space hit cache enabled");
         if (hybrid) Debug::Log("DDGI: hybrid screen probes enabled");
-        Debug::Log("DDGI: ready, %u probes, 32 rays per probe", kProbes);
+        Debug::Log("DDGI: ready, %u probes, 32 rays per probe", probeCount);
         return true;
     }
 
@@ -192,7 +201,7 @@ struct State
             if (history) cmd.SetShaderResource(kProbeSlot, view.buffers[view.index], stage);
             const auto part = ec.BeginGpuPart();
             if (hybrid) cmd.SetShaderResource(TexSlots::PassSRV0, depth, stage);
-            cmd.Dispatch(kProbes + (hybrid ? ScreenCount(w, h) : 0u), 1, 1);
+            cmd.Dispatch(probeCount + (hybrid ? ScreenCount(w, h) : 0u), 1, 1);
             if (hybrid) cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), stage);
             ec.EndGpuPart("DDGI trace", part);
             cmd.SetUnorderedAccess(0, BufferHandle::Invalid(), stage);
@@ -224,7 +233,7 @@ public:
     uint32_t AuxiliaryCacheRays() const noexcept override
     {
         // DDGI_SCREEN_CACHE updates one third of the settled cells each frame.
-        return state->screenPrimary ? (kProbes * 32u + 2u) / 3u : 0u;
+        return state->screenPrimary ? (state->probeCount * 32u + 2u) / 3u : 0u;
     }
     void ResetHistory() override { for (auto& v : state->views) v.valid = false; }
     void SetEnabled(bool enabled) override

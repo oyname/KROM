@@ -6,7 +6,7 @@ DDGI ist ein experimentelles Desktop-Add-on. Die Standardkonfiguration lässt es
 
 Der Host registriert das Add-on am Surface Cache. Ein Wechsel verwirft den bisherigen Verlauf und ändert die Rendergraph-Revision. DDGI legt seine GPU-Ressourcen erst bei aktiver Auswahl an. Zwei Ansichten haben getrennte Puffer. Der Engine-Kern und Forward+ enthalten keine DDGI-Logik. Die Zusammenführung mit dem WebGPU-Branch liefert keinen DDGI-Browserpfad.
 
-Das Gitter umfasst 16 × 8 × 16 weltfeste Proben mit einer Welteinheit Abstand. Jede Probe integriert 32 Richtungen pro Bild über acht versetzte Muster. Sechs Richtungswerte und zwei Distanzmomente je Richtung approximieren Beleuchtung und Sichtbarkeit. Der Shader prüft beim Verschieben des Gitters die Weltkoordinaten der gespeicherten Zellen.
+Das Standardgitter umfasst 16 × 8 × 16 weltfeste Proben mit einer Welteinheit Abstand. Jede Probe integriert 32 Richtungen pro Bild über acht versetzte Muster. Sechs Richtungswerte und zwei Distanzmomente je Richtung approximieren Beleuchtung und Sichtbarkeit. Der Shader prüft beim Verschieben des Gitters die Weltkoordinaten der gespeicherten Zellen.
 
 Die ursprüngliche Gewichtung erzeugte dunkle Punkte auf ebenen Flächen. Der Abstand zur Oberflächenebene und eine weichere Sichtbarkeitsgewichtung mildern sie. Nach acht Bildern begrenzt der Shader starke einzelne Helligkeitsspitzen relativ zum bisherigen Licht. Ein zweiter zeitlicher Filter pro Probe dämpft periodische Schwankungen. Risiken sind Lichtdurchtritt, gedämpfte helle Reflexe und eine verzögerte Reaktion auf Lichtwechsel. Die 65.536 primären Probenstrahlen je Bild kommen zur gemeinsamen Cache-Arbeit hinzu. Die Verfahren haben verschiedene interne Strahlbudgets.
 
@@ -141,3 +141,26 @@ Nach acht Aktualisierungen berechnet der Shader pro Bild ein Drittel der eingesp
 | Wand, Δ nach Stopp | 0,1475 | 0,3158 |
 
 Der erste Lauf ohne Aufteilung des Strahlenbudgets ergab 12,07 ms in Level 3. Die Messbereiche überschneiden sich. Helle Kanten in Bewegung bleiben sichtbar. Die Zählung kurzer Helligkeitssprünge erfasst auch tatsächliche Bewegung. In Room 2 steigt die zeitliche Änderung an der Wand und die Editorbildrate fällt in beiden Kameratests. Das Verfahren bleibt experimentell und standardmäßig aus. Ausstehend sind DirectX 11, längere Kamerafahrten bei gleichzeitiger Objektbewegung, große einfarbige Bodenflächen und eine getrennte Prüfung der Reflexionen.
+
+## Doppelte Probendichte je Achse, 28. Dezember 2026
+
+Zum Test vor dem Editorstart `KROM_DDGI_DENSITY=2` setzen und DDGI auswählen. Der Start muss 16.384 Proben melden. Ohne Variable oder mit `1` bleibt die ursprüngliche Dichte aktiv. Die Option gilt auch für das Gitter in den Hybridpfaden. Die Bildmessungen verwenden ausschließlich DDGI ohne Hybrid und ohne vorwärts verschobenes Gitter.
+
+Bei gleicher nominaler Abdeckung sinkt der Abstand auf 0,5 Welteinheiten. Die Verschiebung des Abtastpunkts an Oberflächen und die Gewichtung an der Oberflächenebene skalieren mit der Zellgröße. Die Strahllänge bleibt unverändert. 32 × 16 × 32 Proben mit je 32 Richtungen ergeben 524.288 statt 65.536 Richtungen pro Vollaktualisierung. Die beiden Gitterpuffer pro Ansicht belegen zusammen 6,5 statt 0,8125 MiB.
+
+GTX 1660 SUPER, Linux, Vulkan, Release, 1244 × 672, 2× MSAA, TAA, SSR und GI. Die Editorwerte sind Mediane aus drei Zeitfenstern zu je drei Sekunden. Die Kamera ruht für sechs Aufnahmen, fährt 20 Schritte und stoppt für acht Aufnahmen. Während der Fahrt wurde jeder vierte Schritt gespeichert. Nach einem abgebrochenen Szenenwechsel wurde die dichte Autoszene separat aufgenommen. Die zeitlichen Abstände der Screenshots variieren.
+
+| Messwert | 2.048 Proben | 16.384 Proben |
+|---|---:|---:|
+| Room 2, FPS | 129,28 | 105,23 |
+| Auto, FPS | 121,68 | 111,48 |
+| Wand in Ruhe, mittlere absolute RGB-Änderung | 1,57 | 1,24 |
+| Wand nach dem Stopp | 4,23 | 4,94 |
+| Boden in Ruhe, Änderung der mittleren Kanalhelligkeit | 0,115 | 0,164 |
+| Boden nach dem Stopp | 0,232 | 0,237 |
+| Level 3, GPU gesamt in ms | 8,80 | 11,00 |
+| Level 3, DDGI in ms | 0,69 | 3,01 |
+
+Messflächen in Room 2 jeweils 150 × 104 Pixel ab (553, 278) an der Wand und (754, 435) auf dem Boden. Die Skala reicht von 0 bis 255. In Level 3 startet das Testskript Modus 2 mit je 500 Autos und Drachen. Fünf Aufnahmen in Ruhe, 16 Schritte mit 10 ms Simulationszeit und sechs Aufnahmen nach dem Stopp. GPU-Median aus fünf Messfenstern bei kontinuierlicher Drehung.
+
+Keine Freigabe. Die weiße Wand zeigt im dichten Gitter einen zusätzlichen dunklen Fleck. Die zeitlichen Schwankungen nach dem Stopp und die GPU-Zeit steigen. Die bereits beobachteten Kacheln und das Flackern gelten weiterhin als offen. Ein Vergleich unter DirectX 11 und auf einem großen einfarbigen Boden steht aus. Der Boden in Room 2 ist strukturiert.

@@ -12,8 +12,8 @@ float3 DdgiHitCache(float3 world, float3 n, float3 indirect, uint samples)
 {
     const float missing = 1.0f - smoothstep(0.0f, SC_CONFIDENT_SAMPLES, float(samples));
     [branch] if (missing <= 0.0f) return indirect;
-    const float3 biased = world + 0.25f * n;
-    const float3 grid = abs(biased - GridCentre()) / Spacing;
+    const float3 biased = world + (0.25f / DDGI_DENSITY) * n;
+    const float3 grid = abs(biased - GridCentre()) / BaseSpacing;
     const float reach = max(max(grid.x, grid.z), grid.y * (7.0f / 3.0f));
     [branch] if (reach >= 7.0f) return indirect;
     const float3 coord = (biased - Offset) / Spacing;
@@ -29,7 +29,7 @@ float3 DdgiHitCache(float3 world, float3 n, float3 indirect, uint samples)
         if (any(asint(key.xyz) != cell) || key.w < 2u) continue;
         const float3 delta = biased - (float3(cell) * Spacing + Offset);
         const float3 w = lerp(1.0f - f, f, float3(side));
-        float weight = w.x * w.y * w.z * smoothstep(0.0f, 0.24f, 0.25f - dot(delta, n));
+        float weight = w.x * w.y * w.z * smoothstep(0.0f, 0.24f / DDGI_DENSITY, 0.25f / DDGI_DENSITY - dot(delta, n));
         const float visible = Visibility(base, delta, length(delta));
         weight *= visible * visible * smoothstep(1.0f, 8.0f, float(key.w));
         sum += float4(ReadIrradiance(base, n), 1.0f) * weight;

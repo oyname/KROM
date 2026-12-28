@@ -72,7 +72,7 @@ uint2 ScreenTiles(uint stepSize)
 {
     return (uint2(scViewportWidth, scViewportHeight) + stepSize - 1u) / stepSize;
 }
-uint ScreenSlot(uint tile) { return 2048u * 13u + tile * 2u; }
+uint ScreenSlot(uint tile) { return GridProbeCount * 13u + tile * 2u; }
 #endif
 
 #ifdef DDGI_TRACE
@@ -133,7 +133,7 @@ void TraceScreenProbe(uint tile, uint lane)
     const int2 p = int2(min(centre, uint2(scViewportWidth, scViewportHeight) - 1u));
     const float z = Depth(p);
     const float3 world = Position(p, z);
-    const float3 a = abs(world - GridCentre()) / Spacing;
+    const float3 a = abs(world - GridCentre()) / BaseSpacing;
     if (z <= 0.0f || max(max(a.x, a.z), a.y * (7.0f / 3.0f)) < 4.8f)
     {
         if (lane == 0u)
@@ -190,13 +190,13 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     const uint id = group.x;
 #ifdef DDGI_HYBRID
-    if (id >= 2048u)
+    if (id >= GridProbeCount)
     {
-        TraceScreenProbe(id - 2048u, lane);
+        TraceScreenProbe(id - GridProbeCount, lane);
         return;
     }
 #endif
-    const int3 cell = GridMin() + int3(id & 15u, (id >> 4u) & 7u, id >> 7u);
+    const int3 cell = GridMin() + int3(id % uint(Dim.x), (id / uint(Dim.x)) % uint(Dim.y), id / uint(Dim.x * Dim.y));
     const uint base = Address(cell);
 #if defined(DDGI_SCREEN_CACHE) && defined(DDGI_HISTORY)
     // Keep every newly resident cell current. Once warm, update one third
@@ -207,7 +207,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (lane < 7u) nextField[base + lane] = field[base + lane];
         if (lane < 6u)
         {
-            const uint slot = 7u * 2048u + (base / 7u) * 6u + lane;
+            const uint slot = 7u * GridProbeCount + (base / 7u) * 6u + lane;
             nextField[slot] = field[slot];
         }
         return;
@@ -238,7 +238,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             if (lane < 7u) nextField[base + lane] = field[base + lane];
             if (lane < 6u)
             {
-                const uint slot = 7u * 2048u + (base / 7u) * 6u + lane;
+                const uint slot = 7u * GridProbeCount + (base / 7u) * 6u + lane;
                 nextField[slot] = field[slot];
             }
             return;
@@ -273,7 +273,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     float2 depth = moments.xy / max(moments.z, 1e-5f);
     // Separate the accumulated estimate from its display value. Low-pass
     // the residual eight-phase ripple without filtering across surfaces.
-    const uint display = 7u * 2048u + (base / 7u) * 6u + lane;
+    const uint display = 7u * GridProbeCount + (base / 7u) * 6u + lane;
     float3 filtered = irradiance;
     uint age = 1u;
 #ifdef DDGI_HISTORY
@@ -391,14 +391,14 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
     const float3 world = Position(p,z);
     const float3 eye = normalize(cameraPositionWS.xyz - world);
     const float3 n = SurfaceNormal(p, z, world, eye);
-    const float3 biased = world + 0.25f*n + 0.025f*eye;
+    const float3 biased = world + (0.25f*n + 0.025f*eye) / DDGI_DENSITY;
     const int3 corner = int3(floor((biased - Offset) / Spacing));
     const float3 f = frac((biased - Offset) / Spacing);
     float4 sum = 0.0f;
 #ifdef DDGI_FORWARD_GRID
     // Allow half a cell for rounding the grid centre. All eight corners
     // are resident up to seven horizontal or three vertical cell widths.
-    const float3 gridDelta = abs(biased - GridCentre()) / Spacing;
+    const float3 gridDelta = abs(biased - GridCentre()) / BaseSpacing;
     const float fade = smoothstep(5.8f, 7.0f, max(max(gridDelta.x, gridDelta.z), gridDelta.y * (7.0f/3.0f)));
 #else
     const float fade = ScCacheWeight(ScProbeDistance(world - cameraPositionWS.xyz), scProbeReach);
@@ -415,7 +415,7 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
             const float dist = length(toPoint);
             const float3 weights = lerp(1.0f - f, f, float3(side));
             float w = weights.x * weights.y * weights.z;
-            w *= smoothstep(0.0f, 0.24f, dot(float3(cell) * Spacing + Offset - world, n));
+            w *= smoothstep(0.0f, 0.24f / DDGI_DENSITY, dot(float3(cell) * Spacing + Offset - world, n));
             w *= lerp(0.12f, 1.0f, Visibility(base, toPoint, dist));
             sum += float4(ReadIrradiance(base,n), 1.0f) * w;
         }
