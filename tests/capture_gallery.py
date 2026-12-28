@@ -63,6 +63,8 @@ def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=Fals
                     warm_cache=warm_cache, ibl=ibl, room=room,
                     executable_mtime=exe.stat().st_mtime, format="960x540 RGBA8")
     metadata["shaderExperiments"] = [flag for flag in SHADER_EXPERIMENTS if env.get(flag) == "1"]
+    metadata["rcThreads"] = {key: env[key] for key in ("KROM_RC_PROBE_THREADS", "KROM_RC_TRACE_THREADS",
+                                                       "KROM_RC_BIN_THREADS", "KROM_RC_SELECT_THREADS") if key in env}
     metadata["bvh4Refit"] = env.get("KROM_EXPERIMENT_BVH4_REFIT") == "1"
     command=[exe,"--gallery",config,target]
     if timing_only:

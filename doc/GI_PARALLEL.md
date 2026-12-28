@@ -12,7 +12,7 @@ sind standardmäßig aus und werden vor dem Prozessstart gesetzt.
 ## Abhängigkeiten
 
 Jede Sonde belegt ein Vielfaches von 64 Richtungen. Der gemeinsame
-Dispatch ordnet jeder Gruppe genau eine Kaskade zu. Bei voller Belegung
+Dispatch mit der Standardgröße ordnet jeder Gruppe genau eine Kaskade zu. Bei voller Belegung
 sind es 57 344 Gruppen. Bei indirekter Ausführung zählt der Shader nur die
 aktiven Gruppen. Der direkte Ersatzpfad verwirft überzählige Threads.
 Die Speicheradressen, Strahlenzahl, zeitliche Gewichtung und Auflösung bleiben
@@ -75,3 +75,74 @@ Im Bereich der weichen Schattenkante waren bereits in #185 einzelne
 Sprünge bis 78 Stufen messbar, ebenso im Versuch. Diese Schwankungen
 bleiben offen. Die drei Versuchsschalter bleiben aus. Die Bildprüfung
 unter DirectX 11, bei höheren Auflösungen und in größeren Szenen steht aus.
+
+## Threadgruppengrößen
+
+Die Optionen gelten ab Prozessstart. Ohne Angabe oder bei unbekannten
+Werten gilt die bisherige Gruppengröße. Die Shader und die direkten sowie
+indirekten Dispatches verwenden dieselbe Einstellung.
+
+| Variable | Standard | Weitere Werte | Rechenschritt |
+|---|---|---|---|
+| `KROM_RC_PROBE_THREADS` | `8x8` | `8x4`, `16x8` | Mark, Count |
+| `KROM_RC_TRACE_THREADS` | `8x8` | `8x4`, `8x16` | Trace inklusive Opaque und MSAA |
+| `KROM_RC_BIN_THREADS` | `64` | `32`, `128`, `256` | ClearBins, Accumulate |
+| `KROM_RC_SELECT_THREADS` | `1` | `64` | Auswahl der Emitterklassen |
+
+Bei 32 Threads verteilt der Dispatch die Arbeit auf zwei Zeilen, damit
+die X-Dimension auch bei vollem Pool unter 65 536 Gruppen bleibt. Bei 256
+Threads kann eine Gruppe zwei Kaskaden abdecken. Jeder Thread bestimmt
+seine eigene Kaskade. Merge und Reduce behalten ihre bisherigen Größen.
+
+Die parallele Auswahl summiert die Häufigkeiten von 256 Leistungsklassen
+mit 64 Threads. Jeder Thread liest vier aufeinanderfolgende Klassen.
+Der Grenzwert bleibt bei 64 Emittern. Die Feinauswahl innerhalb der
+letzten Klasse bleibt seriell. `tests/gi_emitter_select.py` vergleicht
+die sechs Ergebniswörter für 297 Histogramme auf Vulkan. Alle stimmten
+byteweise überein. `tests/gi_cascade_batches.py` prüft die vier Breiten
+mit getrennten und gemeinsamen Dispatches.
+
+### Vergleich mit c6e4383
+
+In Room 2 waren die drei bisherigen Optionen in allen Läufen aktiv.
+Die Messbedingungen entsprechen dem vorherigen Test. Mit
+`KROM_RC_PROFILE=1` lag der Median für EmitterSelect der ersten Stufe
+bei 22 µs mit einem Thread und bei 4 µs mit 64 Threads. Für TraceOpaque
+lagen die Mediane bei 237 µs mit 8×8, 274 µs mit 8×4 und 292 µs mit
+8×16. In diesen Detailmessungen variierten mehrere Gruppengrößen
+gleichzeitig. Die Zeiten der überlappenden Schritte sind nicht addierbar.
+Bei 32 Threads kosteten ClearBins und Accumulate im Median 59 und 213 µs,
+bei 64 Threads waren es in der Referenz 26 und 139 µs.
+
+Die folgende Tabelle zeigt die GPU-Zeit für Surface Cache und Radiance
+Cascades ohne Detailprofilierung. Median und P95 sind jeweils der Median
+der drei Laufwerte in Millisekunden. Mark, Count und Trace liefen mit 8×8.
+
+| Threads Auswahl / Bins | Lauf 1 | Lauf 2 | Lauf 3 | Median | P95 |
+|---|---:|---:|---:|---:|---:|
+| 1 / 64 (Referenz) | 1,585 | 3,886 | 1,986 | 1,986 | 4,076 |
+| 64 / 64 | 2,061 | 1,584 | 3,792 | 2,061 | 3,958 |
+| 64 / 128 | 1,621 | 2,268 | 1,608 | 1,621 | 3,914 |
+
+Blender nutzte gleichzeitig dieselbe GPU. Die Spannweite der Referenz
+übersteigt den Unterschied zwischen den Varianten. Aus diesen Läufen
+lässt sich kein verlässlicher Geschwindigkeitsgewinn für die gesamte GI
+ableiten. Für eine Entscheidung die Messung bei freier GPU wiederholen.
+
+Je 480 synchronisierte Vulkan-Bilder umfassen Ruhe, langsame Kamerafahrt,
+Stopp und Bewegung des Würfels. Die mittlere absolute RGB-Abweichung
+zur Referenz auf der Skala 0 bis 255 lag in diesen vier Abschnitten bei
+0,21 / 0,21 / 0,18 / 0,19 für 64 / 64 und 0,14 / 0,14 / 0,14 / 0,15 für
+64 / 128. Zwei Aufnahmen mit der alten Programmdatei unterschieden sich
+um 0,24 / 0,28 / 0,20 / 0,15. Die Bilder sind nicht identisch. Bei
+64 / 128 betrug die größte Einzelabweichung während der Fahrt 22 Stufen
+gegenüber 11 beim Wiederholen der Referenz. Das Maximum lag in Bild 231
+am rechten Bildrand (x = 959, y = 381). Die Ursache ist offen.
+
+Im dunklen Bodenbereich änderten sich einzelne Kanäle bei ruhender Kamera
+und nach dem Stopp um höchstens eine Stufe pro Bild. Im Schattenbereich
+blieben die Sprünge von bis zu 78 bzw. 62 Stufen in allen drei Aufnahmen
+bestehen. Eine Freigabe steht aus. Es fehlen insbesondere Bildfolgen unter
+DirectX 11, für die übrigen Gruppengrößen und auf großen gleichmäßigen
+Bodenflächen. DXC-Kompilierung für DXIL deckt den FXC-Pfad unter DX11
+nicht ab. Alle neuen Optionen behalten deshalb die bisherigen Standardwerte.

@@ -890,11 +890,26 @@ bool RcSurface(uint2 texel, out float3 P, out float3 n, out float viewDepth)
 }
 #endif
 
+#ifndef RC_TILE_X
+#define RC_TILE_X 8
+#define RC_TILE_Y 8
+#endif
+#ifndef RC_BIN_THREADS
+#define RC_BIN_THREADS 64
+#endif
+
+#if RC_BIN_THREADS == 32
+// Two rows keep X under 65536 groups and each warp contiguous.
+uint RcBinIndex32(uint2 id)
+{
+    return (id.x & ~31u) * 2u + id.y * 32u + (id.x & 31u);
+}
+#endif
+
 #if defined(RC_BATCH_BINS) && (defined(RC_CLEAR_BINS) || defined(RC_ACCUMULATE))
-// The cascade is local to each workgroup instead of fixed for the dispatch.
+// A 256-wide group can span two cascades. Each thread resolves its own offset.
 #undef rcCascade
-// Each probe owns a multiple of 64 bins. A workgroup never straddles
-// cascades. Both packed and sparse storage still use the original bin IDs.
+// Every probe owns a multiple of 64 bins in both layouts.
 uint RcBinCascade(inout uint localBin)
 {
     [unroll] for (uint c = 0u; c < RC_CASCADES - 1u; ++c)
@@ -956,7 +971,7 @@ bool RcInsert(int3 g, uint c, uint lod)
     gState[at] = slot + 1u;
     return true;
 }
-[numthreads(8, 8, 1)]
+[numthreads(RC_TILE_X, RC_TILE_Y, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     RcInitDepthSize();
@@ -977,7 +992,7 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 
 #elif defined(RC_COUNT)
-[numthreads(8, 8, 1)]
+[numthreads(RC_TILE_X, RC_TILE_Y, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     RcInitDepthSize();
@@ -1124,9 +1139,21 @@ void main(uint3 id : SV_DispatchThreadID)
 
 #elif defined(RC_ARGS)
 // DispatchIndirect arguments, 3 words each (RadianceCascadesFeature.hpp, IndirectArgs):
-// per cascade its directions in groups of 64, per cascade in groups of 128 (also the
+// per cascade its bin dispatch, per cascade in groups of 128 (also the
 // 32 threads per 4 directions of RC_REDUCE), then a group per probe of cascade 0.
 RWByteAddressBuffer gArgs : register(u3);
+// Input counts are in units of 64 bins. Merge and Reduce keep their own records.
+uint3 RcDispatchBins(uint units)
+{
+#if RC_BIN_THREADS == 32
+    return uint3(units, 2u, 1u);
+#elif RC_BIN_THREADS == 64
+    return uint3(units, 1u, 1u);
+#else
+    const uint scale = RC_BIN_THREADS / 64u;
+    return uint3((units + scale - 1u) / scale, 1u, 1u);
+#endif
+}
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -1139,22 +1166,25 @@ void main(uint3 id : SV_DispatchThreadID)
 #ifdef RC_BATCH_BINS
         totalGroups += groups;
 #else
-        gArgs.Store3(c * 12u, uint3(groups, 1u, 1u));
+        gArgs.Store3(c * 12u, RcDispatchBins(groups));
 #endif
         gArgs.Store3((RC_CASCADES + c) * 12u, uint3(groups / 2u, 1u, 1u));
     }
 #ifdef RC_BATCH_BINS
-    // Both batched passes use the first 64-wide record. The separate
+    // Both batched passes use the first bin record. The separate
     // 128-wide records remain mandatory for the ordered merge.
-    gArgs.Store3(0u, uint3(totalGroups, 1u, 1u));
+    gArgs.Store3(0u, RcDispatchBins(totalGroups));
 #endif
     gArgs.Store3(2u * RC_CASCADES * 12u, uint3(min(gWork[0], RC_POOL[0]), 1u, 1u));
 }
 
 #elif defined(RC_CLEAR_BINS)
-[numthreads(64, 1, 1)]
+[numthreads(RC_BIN_THREADS, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#if RC_BIN_THREADS == 32
+    id.x = RcBinIndex32(id.xy);
+#endif
 #ifdef RC_BATCH_BINS
     const uint rcCascade = RcBinCascade(id.x);
 #endif
@@ -1165,7 +1195,7 @@ void main(uint3 id : SV_DispatchThreadID)
         gBins[RC_BIN_BASE[rcCascade] + id.x] = 0u;
         return;
     }
-    // Each group owns 64 complete bins (even the smallest probe has 128).
+    // Keep the storage layout in blocks of 64 regardless of group size.
     // Clear consecutive words per instruction, leaving the atomic layout intact.
     const uint first = RC_BIN_BASE[rcCascade] + (id.x & ~63u);
     const uint lane = id.x & 63u;
@@ -1285,11 +1315,59 @@ void main(uint3 id : SV_DispatchThreadID)
 // part (RC_EMITTER_REMAIN of it). RC_EMITTER_CLASSES: nothing to list.
 // rcCascade 1 + level: the byte of the key at that level below which (with the bytes
 // chosen before) the remaining count is reached.
+#ifdef RC_PARALLEL_SELECT
+groupshared uint gsClassPrefix[2][64];
+groupshared uint gsStrongest, gsChoice;
+[numthreads(64, 1, 1)]
+#else
 [numthreads(1, 1, 1)]
+#endif
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (rcCascade == 0u)
     {
+#ifdef RC_PARALLEL_SELECT
+        // Four consecutive classes per lane, strongest first. The prefix
+        // counts stronger instances, including any class crossing the limit.
+        const uint lane = id.x;
+        const uint first = RC_EMITTER_CLASSES - 1u - 4u * lane;
+        if (lane == 0u) { gsStrongest = 0u; gsChoice = 0u; }
+        GroupMemoryBarrierWithGroupSync();
+        uint counts[4];
+        uint sum = 0u;
+        [unroll] for (uint j = 0u; j < 4u; ++j)
+        {
+            counts[j] = gWork[RC_EMITTER_HISTOGRAM + first - j];
+            if (counts[j] != 0u && sum == 0u) InterlockedMax(gsStrongest, first - j);
+            sum += counts[j];
+        }
+        gsClassPrefix[0][lane] = sum;
+        GroupMemoryBarrierWithGroupSync();
+        [unroll] for (uint step = 0u; step < 6u; ++step)
+        {
+            const uint offset = 1u << step;
+            if (lane >= offset) sum += gsClassPrefix[step & 1u][lane - offset];
+            gsClassPrefix[1u - (step & 1u)][lane] = sum;
+            GroupMemoryBarrierWithGroupSync();
+        }
+        // Pack the weakest included class and its partial count (0..64).
+        [unroll] for (uint k = 0u; k < 4u; ++k)
+        {
+            const uint cls = first - (3u - k);
+            const uint n = counts[3u - k];
+            const uint before = sum - n;
+            if (n != 0u && cls + RC_EMITTER_RANGE >= gsStrongest && before < RC_MAX_EMITTERS)
+            {
+                const uint partial = sum > RC_MAX_EMITTERS ? RC_MAX_EMITTERS - before : 0u;
+                InterlockedMax(gsChoice, ((RC_EMITTER_CLASSES - cls) << 8u) | partial);
+            }
+            sum = before;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (lane != 0u) return;
+        const uint cut = RC_EMITTER_CLASSES - (gsChoice >> 8u);
+        const uint remain = gsChoice & 255u;
+#else
         uint cut = RC_EMITTER_CLASSES;
         uint taken = 0u;
         uint top = RC_EMITTER_CLASSES;
@@ -1315,6 +1393,7 @@ void main(uint3 id : SV_DispatchThreadID)
             taken += count;
             cut = i;
         }
+#endif
         gWork[RC_EMITTER_CUT] = cut;
         gWork[RC_EMITTER_PARTIAL] = remain > 0u ? 1u : 0u;
         gWork[RC_EMITTER_REMAIN] = remain;
@@ -1323,6 +1402,10 @@ void main(uint3 id : SV_DispatchThreadID)
         gWork[RC_EMITTER_KEY_LIMIT] = 0xFFFFFFFFu;
         return;
     }
+    // Key refinement is infrequent and always serial.
+#ifdef RC_PARALLEL_SELECT
+    if (id.x != 0u) return;
+#endif
     const uint level = rcCascade - 1u;
     if (gWork[RC_EMITTER_PARTIAL] == 0u || level >= RC_EMITTER_KEY_LEVELS || level > RcEmitterIndexLevels())
         return;
@@ -1540,7 +1623,7 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
 }
 
 #elif defined(RC_TRACE)
-[numthreads(8, 8, 1)]
+[numthreads(RC_TILE_X, RC_TILE_Y, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     RcInitDepthSize();
@@ -1820,9 +1903,12 @@ void main(uint3 id : SV_DispatchThreadID)
 #elif defined(RC_ACCUMULATE)
 // The sums of a direction over the last frames: the average light of its rays as
 // RGB9E5, the share that passed and the number of rays as halves.
-[numthreads(64, 1, 1)]
+[numthreads(RC_BIN_THREADS, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#if RC_BIN_THREADS == 32
+    id.x = RcBinIndex32(id.xy);
+#endif
 #ifdef RC_BATCH_BINS
     const uint rcCascade = RcBinCascade(id.x);
 #endif

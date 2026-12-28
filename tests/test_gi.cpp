@@ -3403,6 +3403,13 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
+        { "rc_select64.cs", "#define RC_EMITTER_SELECT 1\n#define RC_PARALLEL_SELECT 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_trace32.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 4\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_trace128.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 16\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_mark128.cs", "#define RC_MARK 1\n#define RC_TILE_X 16\n#define RC_TILE_Y 8\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_args32.cs", "#define RC_ARGS 1\n#define RC_BATCH_BINS 1\n#define RC_BIN_THREADS 32\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_clear128.cs", "#define RC_CLEAR_BINS 1\n#define RC_BIN_THREADS 128\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_accumulate256.cs", "#define RC_ACCUMULATE 1\n#define RC_BATCH_BINS 1\n#define RC_BIN_THREADS 256\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_batch_args.cs", "#define RC_BATCH_BINS 1\n#define RC_ARGS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_batch_clear_bins.cs", "#define RC_BATCH_BINS 1\n#define RC_CLEAR_BINS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_batch_accumulate.cs", "#define RC_BATCH_BINS 1\n#define RC_ACCUMULATE 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },

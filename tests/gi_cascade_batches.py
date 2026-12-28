@@ -43,18 +43,41 @@ void main(uint3 id : SV_DispatchThreadID)
             subprocess.run(["spirv-val", binary], check=True)
             return binary.read_bytes()
 
-        args = compile_shader(writer.replace("register(u3)", "register(u0)"))
+        index32 = block(shader, "uint RcBinIndex32(", "#endif")
+        rows = compile_shader(index32 + """
+RWStructuredBuffer<uint> results : register(u0);
+[numthreads(32,1,1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    results[id.y * 96u + id.x] = RcBinIndex32(id.xy);
+}
+""")
+        result = compute_with_buffers({}, {0: 192*4}, rows, n=(3, 2, 1))
+        assert struct.unpack("<192I", bytes(result[0])) == tuple(
+            group*64 + row*32 + lane for row in range(2) for group in range(3) for lane in range(32))
+
+        variants = {}
+        for width in (32, 64, 128, 256):
+            for batch in (False, True):
+                flags = f"#define RC_BIN_THREADS {width}\n"
+                if not batch:
+                    flags += "#undef RC_BATCH_BINS\n"
+                variants[width, batch] = compile_shader(flags + writer.replace("register(u3)", "register(u0)"))
         locate = compile_shader(lookup)
         pools = (4096, 2048, 512, 128)
         for counts in [(0, 0, 0, 0), (0, 0, 0, 1), (1, 0, 2, 0), (51, 30, 12, 3),
                        pools, (4097, 3000, 600, 129)]:
             work = struct.pack("<4I", *counts)
             active = [min(n, cap) * (128 << (2*i)) for i, (n, cap) in enumerate(zip(counts, pools))]
-            params = compute_with_buffers({1: work}, {0: 9*12}, args, n=1)
-            records = list(struct.iter_unpack("<3I", bytes(params[0])))
-            assert records[0] == (sum(active)//64, 1, 1) and records[0][0] <= 65535
-            assert records[4:8] == [(n//128, 1, 1) for n in active]
-            assert records[8] == (min(counts[0], pools[0]), 1, 1)
+            for (width, batch), args in variants.items():
+                params = compute_with_buffers({1: work}, {0: 9*12}, args, n=1)
+                records = list(struct.iter_unpack("<3I", bytes(params[0])))
+                for i, count in enumerate([sum(active)] if batch else active):
+                    x, y, z = records[i]
+                    assert x <= 65535 and z == 1 and y == (2 if width == 32 else 1)
+                    assert count <= x*y*width < count + width
+                assert records[4:8] == [(n//128, 1, 1) for n in active]
+                assert records[8] == (min(counts[0], pools[0]), 1, 1)
             # Check both sides of each group boundary, including the excess
             # invocations when DispatchIndirect is unavailable.
             indices, expected = [], []
