@@ -84,7 +84,7 @@ extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry
 
 #if defined(KROM_APP_USE_WEB_PLATFORM)
 #include "src/platform/web/WebPlatform.hpp"
-#include "addons/webgpu/Scene.hpp"
+#include "addons/web_renderer/Scene.hpp"
 #elif defined(KROM_APP_USE_WIN32_PLATFORM)
 #include "platform/Win32Platform.hpp"
 #elif defined(KROM_APP_USE_GLFW_PLATFORM)
@@ -598,6 +598,14 @@ bool EnsureInitialized()
         return false;
     // The pool starts before its first user and is handed to the renderer.
     state.jobSystem.Initialize();
+#else
+    auto &renderer = state.renderLoop.GetRenderSystem();
+    if (!renderer.RegisterFeature(kromgpu::CreateWebRenderer([&state, &renderer] {
+        return kromgpu::SceneInputs{*renderer.GetDevice(), *renderer.GetSwapchain(), *state.world,
+            *state.assetPipeline, state.assetRegistry, internal::SpriteView2D(), state.game.Ui(), state.game.Text(),
+            state.sceneManager.environmentAsset, state.sceneManager.environmentRevision,
+            *state.render.tonemapSettings, state.projectSettings.rendering};
+    }))) return false;
 #endif
     state.renderLoop.GetRenderSystem().SetJobSystem(&state.jobSystem);
     if (!InitializeRenderLoop(state))
@@ -1640,12 +1648,14 @@ int Run()
             return -3;
         }
 
+        engine::renderer::FramePipelineCallbacks frameCallbacks;
 #ifdef KROM_APP_USE_WEB_PLATFORM
-        auto& rs = state.renderLoop.GetRenderSystem();
-        if (!kromgpu::DrawScene(*rs.GetDevice(), *rs.GetSwapchain(), *state.world,
-                *state.assetPipeline, state.assetRegistry, state.materialSystem, view,
-                internal::SpriteView2D(), state.timing.GetTimeSecondsF(), game.Ui(), game.Text())) return -4;
-        state.timing.EndFrame();
+        auto *surface = state.renderLoop.GetRenderSystem().GetSwapchain();
+        if (EM_ASM_INT({return Module.galleryHold === true ? 1 : 0;}) || !surface->AcquireForFrame())
+        {
+            state.timing.EndFrame();
+            return surface->NeedsRecreate() ? -4 : 0;
+        }
 #else
         // The prepass only runs when an add-on (GTAO) asks for an opaque input.
         view.enableDepthPrepass = true;
@@ -1656,7 +1666,6 @@ int Run()
         internal::ApplyPostProcessVolumes(state.render, *state.world, view.cameraPosition);
 
         // Text-Overlay im UI-Pass; Atlas/Pipeline vorher ausserhalb des Passes anlegen.
-        engine::renderer::FramePipelineCallbacks frameCallbacks;
         if (engine::renderer::IDevice* device = state.renderLoop.GetRenderSystem().GetDevice())
             game.Text().Prepare(*device);
         engine::addons::text::AddTextCallback(frameCallbacks, game.Text());
@@ -1725,6 +1734,7 @@ int Run()
             }
         }
 
+#endif
         if (!state.renderLoop.GetRenderSystem().RenderFrame(*state.world, state.materialSystem, view, state.timing, frameCallbacks))
         {
             state.timing.EndFrame();
@@ -1735,6 +1745,15 @@ int Run()
 
         state.timing.EndFrame();
 
+#ifdef KROM_APP_USE_WEB_PLATFORM
+        EM_ASM({
+            if (globalThis.kromMeasure) globalThis.kromMeasure.frame();
+            if (Module.galleryStep) {
+                Module.galleryHold = true;
+                Module.galleryStep(Module.galleryFrame,$0);
+            }
+        }, view.cameraPosition.x);
+#else
         // Between frames, like the editor (UpdateSurfaceCache).
         internal::TickGlobalIllumination(state.render, state.renderLoop.GetRenderSystem().GetGpuPassTimings());
 

@@ -30,6 +30,10 @@
 #include "renderer/FeatureRegistry.hpp"
 #include "renderer/ShaderRuntime.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
+#include "addons/surface_cache/SurfaceCacheGather.hpp"
+#ifdef KROM_TESTS_HAVE_DDGI
+#include "addons/ddgi/DdgiFeature.hpp"
+#endif
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameTypes.hpp"
 #include "renderer/RenderSceneSnapshot.hpp"
@@ -370,6 +374,61 @@ void main(uint3 id : SV_DispatchThreadID)
     });
 }
 
+// Two equal-distance lamps contribute in a 1:3 ratio. Stub only the random
+// draw and visibility query so this exercises the production sampling code.
+void TestScLocalLightChoice(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "ScLocalLightChoiceCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(
+RWStructuredBuffer<uint> values : register(u0);
+RWStructuredBuffer<uint> queries : register(u1);
+struct Lamp { float4 positionWS, directionWS, colorIntensity, params; };
+static Lamp lights[4];
+static const uint lightCount = 4u, scTlasNodeCount = 1u;
+static bool gBvhIgnoreFrontFaces = false;
+struct TraceStats { uint rays; };
+float ScRandom(inout uint seed) { return (float(seed) + 0.5f) / 64.0f; }
+bool TraceAny(float3 p, float3 L, float tMin, float tMax, uint nodes, inout TraceStats stats)
+{
+    stats.rays += gBvhIgnoreFrontFaces && abs(tMax - 0.999f) < 1e-5f ? 1u : 100u;
+    return L.x < 0.0f;
+}
+#include "surface_cache_lighting.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+    {
+        lights[i].positionWS = float4(i == 3u ? -0.6f : 0.6f, 0.8f, 0, 1);
+        lights[i].directionWS = float4(0, -1, 0, 0);
+        lights[i].colorIntensity = float4(1, 1, 1, i == 3u ? 3 : 1);
+        lights[i].params = float4(0, 0, 2, 1);
+    }
+    lights[0].params.w = 0;    // directional
+    lights[2].params.z = 0.5f; // outside range
+    uint seed = id.x % 64u;
+    TraceStats stats = (TraceStats)0;
+    const float3 n = float3(0, id.x < 64u ? 1 : -1, 0);
+    const float3 e = ScLocalLightsSampled(float3(0, 0, 0), n, seed, stats);
+    // 4 * cos(theta) * window = 4 * 0.8 * (15/16)^2.
+    values[id.x] = all(abs(e - (id.x < 16u ? 2.8125f : 0.0f)) < 1e-5f) ? 1u : 0u;
+    queries[id.x] = gBvhIgnoreFrontFaces ? 100u : stats.rays;
+}
+)";
+    RunGiUintPair(ctx, cs, 128u, 2u, [&](const uint32_t* values, const uint32_t* queries)
+    {
+        for (uint32_t i = 0u; i < 128u; ++i)
+        {
+            CHECK_EQ(ctx, values[i], 1u);
+            CHECK_EQ(ctx, queries[i], i < 64u ? 1u : 0u);
+        }
+    });
+}
+
 // Sample the shader's ray distribution before folding onto a surface.
 // Both equal-area coordinates should explore at least seven of eight
 // bands over 16 frames, regardless of spatial phase or frame wrap.
@@ -426,7 +485,7 @@ void main(uint3 id : SV_DispatchThreadID)
     [unroll] for (uint i = 0u; i < 4u; ++i)
     {
         float w;
-        const int3 q = RcSurfaceTap(P, n, size, bucket, i, w);
+        const int3 q = ScSurfaceTap(P, n, size, bucket, i, w);
         total += w;
         if (all(q == home)) local += w;
     }
@@ -445,10 +504,10 @@ void main(uint3 id : SV_DispatchThreadID)
                        all(RcResolveLight(lit, missing, 1, 1) == value) &&
                        all(RcResolveLight(missing, lit, 1, 1) == value) &&
                        all(RcResolveLight(dark, lit, 0.5f, 1) == float4(1, 2, 3, 1));
-    gWork[j] = valid && RcSurfaceWeight(P, n, size, flat) == 1.0f &&
-               RcSurfaceWeight(P, n, size, arc) == 1.0f &&
-               RcSurfaceWeight(P, n, size, layer) == 0.0f &&
-               RcSurfaceWeight(P, n, size, opposite) == 0.0f ? 1u : 0u;
+    gWork[j] = valid && ScSurfaceWeight(P, n, size, flat) == 1.0f &&
+               ScSurfaceWeight(P, n, size, arc) == 1.0f &&
+               ScSurfaceWeight(P, n, size, layer) == 0.0f &&
+               ScSurfaceWeight(P, n, size, opposite) == 0.0f ? 1u : 0u;
 }
 )";
     RunGiUintPair(ctx, cs, 1024u, 16u, [&](const uint32_t* grid, const uint32_t* surface)
@@ -638,6 +697,65 @@ void TestRadianceCascadesCalm(test::TestContext& ctx)
     calm = {};
     for (uint32_t i = 0; i < 200u; ++i)
         CHECK(ctx, calm.Decay(7u, dt, fast, 0.f) == quick);
+}
+
+void TestGatherRegistration(test::TestContext& ctx)
+{
+    namespace sc = engine::renderer::addons::surface_cache;
+    struct Provider final : sc::ISurfaceCacheGather
+    {
+        bool ready = true;
+        bool enabled = false;
+        int resets = 0;
+        void SetEnabled(bool value) override { enabled = value; }
+        void ResetHistory() override { ++resets; }
+        bool IsActive() const noexcept override { return ready; }
+        void BuildGather(const PassBuildContext&, const std::string&) const override {}
+    };
+    sc::SurfaceCacheGpuResources cache;
+    auto first = std::make_shared<Provider>();
+    auto second = std::make_shared<Provider>();
+    auto view = std::make_shared<sc::SurfaceCacheViewState>();
+    cache.views[{}] = view;
+    CHECK(ctx, !cache.RegisterGather("", first));
+    CHECK(ctx, !cache.RegisterGather("screen_probes", first));
+    CHECK(ctx, !cache.RegisterGather("first", nullptr));
+    CHECK(ctx, cache.RegisterGather("first", first, true));
+    CHECK(ctx, !cache.RegisterGather("first", second));
+    CHECK(ctx, !cache.RegisterGather("alias", first));
+    CHECK(ctx, cache.RegisterGather("second", second));
+    CHECK(ctx, cache.SelectedGather() == first.get() && sc::ExternalGatherActive(cache));
+    view->historyValid = true;
+    cache.RequestGather("missing");
+    CHECK(ctx, cache.SelectedGatherId() == "first");
+    CHECK(ctx, cache.GatherIds() == (std::vector<std::string>{"screen_probes", "first", "second"}));
+    cache.RequestGather("first");
+    CHECK(ctx, view->historyValid);
+    cache.settings.enabled = cache.settings.apply = cache.supported = true;
+    cache.TickGather();
+    CHECK(ctx, first->enabled);
+    const auto revision = cache.GatherRevision();
+    cache.RequestGather("second");
+    CHECK(ctx, !first->enabled && cache.GatherRevision() != revision);
+    CHECK(ctx, second->resets == 1);
+    cache.TickGather();
+    CHECK(ctx, second->enabled);
+    CHECK(ctx, !view->historyValid);
+    second->ready = false;
+    CHECK(ctx, !sc::ExternalGatherActive(cache));
+    CHECK(ctx, !cache.UnregisterGather("second", *first));
+    CHECK(ctx, cache.UnregisterGather("first", *first));
+    CHECK(ctx, cache.SelectedGather() == second.get());
+    CHECK(ctx, cache.UnregisterGather("second", *second));
+    CHECK(ctx, !cache.SelectedGather());
+    CHECK(ctx, cache.SelectedGatherId() == "screen_probes");
+    CHECK(ctx, cache.RegisterGather("second", second));
+    CHECK(ctx, cache.SelectedGather() == second.get());
+    cache.RequestGather("screen_probes");
+    CHECK(ctx, cache.RegisterGather("first", first, true));
+    CHECK(ctx, !cache.SelectedGather());
+    cache.RequestGather("first");
+    CHECK(ctx, cache.SelectedGather() == first.get());
 }
 
 void TestSurfaceCacheReuse(test::TestContext& ctx)
@@ -1063,7 +1181,8 @@ void TestScRayDistribution(test::TestContext& ctx)
     cs.stage = assets::ShaderStage::Compute;
     cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     cs.entryPoint = "main";
-    cs.sourceCode = R"(#include "surface_cache_update.hlsl"
+    cs.sourceCode = R"(#define SC_GROUP_CELL_RAYS 1
+#include "surface_cache_update.hlsl"
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -1082,9 +1201,19 @@ void main(uint3 id : SV_DispatchThreadID)
     // At higher pressure the visible gap rotates, leaving room for
     // pending resolves. No cell may exceed 32 samples or miss both frames.
     const uint2 crowded = ScRaySplit(1920u, 72u, 7u, 32u);
+    // Each logical ID must still occur exactly once, including the final
+    // short row. Pending rays in this saturated case stay contiguous.
+    const uint mapped = ScDispatchRay(r, crowded.x, 72u, 7u, 32u);
+    // Complete hit allocations must also keep their original sequence.
+    // 48 visible cells and 48 hit cells consume 1536 + 384 rays.
+    const uint2 exact = ScRaySplit(1920u, 48u, 48u, 32u);
+    const uint expected = r < 1536u ? (r % 32u) * 48u + r / 32u : r;
+    if (ScDispatchRay(r, exact.x, 48u, 48u, 32u) != expected)
+        InterlockedAdd(gCellKeys[6], 1u);
+    InterlockedAdd(gCellKeys[712u + min(mapped, 1920u)], 1u);
     [unroll] for (uint j = 0u; j < 2u; ++j)
     {
-        const uint ix = ScRayListIndex(r, j + 1u, 72u, 7u, 32u, crowded);
+        const uint ix = ScRayListIndex(mapped, j + 1u, 72u, 7u, 32u, crowded);
         InterlockedAdd(gCellKeys[552u + j * 80u + min(ix, 79u)], 1u);
     }
     // 1920 rays, 60 visible, 7 hit cells. The reserve of 15 rays
@@ -1099,14 +1228,18 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 }
 )";
-    RunGiUintPair(ctx, cs, 8u + 8u * 68u + 2u * 80u, 30u, [&](const uint32_t* result, const uint32_t*)
+    RunGiUintPair(ctx, cs, 8u + 8u * 68u + 2u * 80u + 1921u, 30u, [&](const uint32_t* result, const uint32_t*)
     {
+        for (uint32_t r = 0; r < 1920u; ++r)
+            CHECK_EQ(ctx, result[712u + r], 1u);
+        CHECK_EQ(ctx, result[712u + 1920u], 0u);
         CHECK_EQ(ctx, result[0] + result[1], 119808u);
         CHECK_EQ(ctx, result[1], 936u);
         CHECK_EQ(ctx, result[2], 3433u * 32u);
         CHECK_EQ(ctx, result[3], 864u * 8u);
         CHECK_EQ(ctx, result[4], 119808u);
         CHECK_EQ(ctx, result[5], 256u);
+        CHECK_EQ(ctx, result[6], 0u);
         uint32_t seen[2]{};
         for (uint32_t i = 0u; i < 8u; ++i)
         {
@@ -2252,6 +2385,67 @@ void TestWideBvhReaches(test::TestContext& ctx)
                                                Vec3{}, Vec3{ 0.f, 0.f, 1.f }, 0u));
 }
 
+void TestWideTlasRotation(test::TestContext& ctx)
+{
+    const auto mesh = BuildShared(MakeCube(0.5f));
+    std::vector<SceneBvhInstanceDesc> objects(1000);
+    SceneBvh scene;
+    size_t errors = 0, hits = 0, refits = 0;
+    double elapsedUs = 0;
+    for (unsigned frame = 0; frame < 260; ++frame)
+    {
+        for (unsigned i = 0; i < objects.size(); ++i)
+        {
+            const Vec3 position{ 2.f * (i % 40), 0.f, 2.f * (i / 40) };
+            const auto rotation = Quat::FromEulerDeg(0.f, float(frame + i), 0.f);
+            objects[i] = MakeInstance(i + 1u, mesh, Mat4::TRS(position, rotation, { 1.f, 1.f, 0.6f }), frame + 1u);
+        }
+        scene.Update(objects);
+        // Skip uploads across the periodic rebuild, including the first
+        // subsequent refit. The next upload must use the new topology.
+        if (frame >= 240 && frame <= 242)
+            continue;
+        const auto start = std::chrono::steady_clock::now();
+        const auto& wide = scene.WideTlasNodes(SceneBvh::WideUpdate::AllowRefit);
+        const auto end = std::chrono::steady_clock::now();
+        CHECK(ctx, wide.data() == scene.WideTlasNodes().data());
+        if (scene.LastUpdate().kind == SceneBvhUpdateKind::Refit)
+        {
+            ++refits;
+            elapsedUs += std::chrono::duration<double, std::micro>(end - start).count();
+        }
+        for (unsigned i = 0; i < 64; ++i)
+        {
+            const unsigned id = (i * 73 + frame * 11) % objects.size();
+            const Vec3 origin{ 2.f * (id % 40) + 0.42f, 4.f, 2.f * (id / 40) + 0.15f };
+            const Vec3 direction{ 0.f, -1.f, 0.f };
+            SceneRayHit a{};
+            collision::WideBvhHit b{};
+            const bool binary = scene.TraceClosest(origin, direction, 0.f, 10.f, a);
+            const bool gpuReference = collision::WideBvhTraceClosest(wide.data(), static_cast<uint32_t>(wide.size()),
+                scene.WideBlasNodes().data(), scene.BlasTriangles().data(), scene.WideInstances().data(),
+                origin, direction, 0.f, 10.f, b);
+            hits += binary;
+            errors += binary != gpuReference || (binary && (a.instance != b.instance || std::fabs(a.distance - b.t) > 1e-5f));
+        }
+    }
+    CHECK(ctx, hits > 0 && hits < 257u * 64u);
+    CHECK(ctx, refits > 240);
+    CHECK_EQ(ctx, errors, size_t(0));
+    std::fprintf(stdout, "  # Wide TLAS: %zu refits, %.2f us per wide update, %zu hits, %zu mismatches\n",
+                 refits, elapsedUs / std::max<size_t>(1, refits), hits, errors);
+
+    // Remove most instances without requesting the intermediate wide tree.
+    objects.resize(2);
+    scene.Update(objects);
+    objects[0] = MakeInstance(1u, mesh, Mat4::Translation({ 0.01f, 0.f, 0.f }), 261u);
+    scene.Update(objects);
+    CHECK(ctx, scene.LastUpdate().kind == SceneBvhUpdateKind::Refit);
+    CheckWideTreeCoversLeaves(ctx, scene.TlasNodes(), scene.WideTlasNodes(SceneBvh::WideUpdate::AllowRefit), 0u);
+    scene.Clear();
+    CHECK(ctx, scene.WideTlasNodes(SceneBvh::WideUpdate::AllowRefit).empty());
+}
+
 void TestWideBvhMatchesBinary(test::TestContext& ctx)
 {
     using collision::Bvh4Node;
@@ -2984,9 +3178,30 @@ void TestSharedSceneBvh(test::TestContext& ctx)
     // Register the consumer first. Its declared dependency must order extraction.
     CHECK(ctx, features.AddFeature(engine::renderer::addons::surface_cache::CreateSurfaceCacheFeature(&cache, shared)));
     CHECK(ctx, features.AddFeature(sb::CreateSceneBvhFeature(shared)));
+    CHECK(ctx, features.AddFeature(engine::renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(cache, nullptr)));
+#ifdef KROM_TESTS_HAVE_DDGI
+    CHECK(ctx, features.AddFeature(engine::renderer::addons::ddgi::CreateDdgiFeature(cache)));
+    cache->RequestGather("ddgi");
+#endif
     CHECK(ctx, features.GetFeatures().front()->GetDependencies() ==
                std::vector<FeatureID>{FeatureID::FromString("krom-scene-bvh")});
     CHECK(ctx, features.InitializeAll(FeatureInitializationContext{device, runtime}));
+    CHECK(ctx, cache->SelectedGather() != nullptr);
+#ifdef KROM_TESTS_HAVE_DDGI
+    CHECK(ctx, cache->SelectedGatherId() == "ddgi");
+    CHECK(ctx, !cache->SelectedGather()->IsActive());
+    const auto* originalDdgi = cache->SelectedGather();
+    CHECK_EQ(ctx, originalDdgi->AuxiliaryCacheRays(), 0u);
+    cache->RequestGather("screen_probes_ddgi");
+    CHECK(ctx, cache->SelectedGatherId() == "screen_probes_ddgi");
+    CHECK(ctx, cache->SelectedGather() && cache->SelectedGather() != originalDdgi);
+    CHECK_EQ(ctx, cache->SelectedGather()->AuxiliaryCacheRays(), 21846u);
+    CHECK(ctx, !cache->SelectedGather()->IsActive());
+    cache->RequestGather("screen_probes");
+    CHECK(ctx, !cache->SelectedGather());
+    cache->RequestGather("cascades");
+    CHECK(ctx, cache->SelectedGatherId() == "cascades");
+#endif
     cache->settings.enabled = false;
     shared->RegisterUser(sb::User::Debug, [] { return true; });
     const auto extract = [&] {
@@ -3045,6 +3260,8 @@ void TestSharedSceneBvh(test::TestContext& ctx)
         CHECK(ctx, editor.world->resetRequested);
     }
     features.ShutdownAll(FeatureShutdownContext{});
+    CHECK(ctx, !cache->SelectedGather());
+    CHECK(ctx, cache->GatherIds().size() == 1u);
     CHECK_EQ(ctx, shared->WorldCount(), 0u);
     device.Shutdown();
 }
@@ -3122,6 +3339,38 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "scene_far_shadow_ms.ps", "#define SC_APPLY_MSAA 1\n#include \"surface_cache_far_shadow.hlsl\"\n", assets::ShaderStage::Fragment },
         { "scene_bvh_skin.cs", renderer::addons::scene_bvh::kSkinnedBvhSkinCs, assets::ShaderStage::Compute },
         { "scene_bvh_refit.cs", renderer::addons::scene_bvh::kSkinnedBvhRefitCs, assets::ShaderStage::Compute },
+#ifdef KROM_TESTS_HAVE_DDGI
+        { "ddgi_screen_init.cs", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_screen_update.cs", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_screen.ps", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#include \"ddgi_screen.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_screen_ms.ps", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi_screen.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_init.cs", "#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_update.cs", "#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi.ps", "#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_ms.ps", "#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_forward_init.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_forward_update.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_dense.cs", "#define DDGI_DENSITY 2\n#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_dense.ps", "#define DDGI_DENSITY 2\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_dense_hybrid.cs", "#define DDGI_DENSITY 2\n#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_dense_screen.ps", "#define DDGI_DENSITY 2\n#define DDGI_FORWARD_GRID 1\n#include \"ddgi_screen.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_forward.ps", "#define DDGI_FORWARD_GRID 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_forward_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_hybrid_init.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_hybrid_update.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_hybrid.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_hybrid_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_hybrid_init_ms.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_TRACE 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_hybrid_update_ms.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_TRACE 1\n#define SC_APPLY_MSAA 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_hybrid_throttle_update.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_THROTTLE_OFFSCREEN 1\n#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_hybrid_throttle_update_ms.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_THROTTLE_OFFSCREEN 1\n#define DDGI_TRACE 1\n#define SC_APPLY_MSAA 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+#endif
+        { "probe_sobol.ps", "#define SC_PROBE_SOBOL 1\n#define SC_GATHER_RAYS 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "diffuse_filter.ps", "#define SC_DIFFUSE_FILTER 1\n#define SC_GATHER_FILTER 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "group_cell_rays.cs", "#define SC_KERNEL_TRACE 1\n#define SC_GROUP_CELL_RAYS 1\n#include \"surface_cache_update.hlsl\"\n", assets::ShaderStage::Compute },
+        { "blocker.cs", "#define SC_MOVING_SHADOWS 1\n#define SC_KERNEL_RESOLVE 1\n#include \"surface_cache_update.hlsl\"\n", assets::ShaderStage::Compute },
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },
         { "surface_cache_fullscreen.vs", sc::kFullscreenVsHlsl, assets::ShaderStage::Vertex },
@@ -3144,6 +3393,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shaders.push_back({ rc::kRadianceCascadesKernelNames[i], rc::kRadianceCascadesKernelHlsl[i], assets::ShaderStage::Compute });
     for (uint32_t i = 0u; i < rc::RadianceCascadesResources::kOutputCount; ++i)
         shaders.push_back({ rc::kRadianceCascadesOutputNames[i], rc::kRadianceCascadesOutputHlsl[i], assets::ShaderStage::Fragment });
+    shaders.push_back({ "rc_edges.ps", "#define RC_UPSAMPLE 1\n#define RC_EDGE_ROWS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Fragment });
+    shaders.push_back({ "rc_edges_ms.ps", "#define RC_UPSAMPLE 1\n#define RC_EDGE_ROWS 1\n#define SC_APPLY_MSAA 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Fragment });
     // Contact shadows (addons/contact_shadow): screen space and with the scene BVH ray.
     namespace cs = engine::renderer::addons::contact_shadow;
     static const std::string contactTrace[4] = { cs::ContactShadowTraceSource(false, false), cs::ContactShadowTraceSource(false, true),
@@ -7471,9 +7722,43 @@ void TestSkinnedMeshSceneBvh(test::TestContext& ctx)
     CHECK_EQ(ctx, bvh.Scene().BlasPoolVersion(), pool);
     CHECK(ctx, bvh.Scene().GeometryVersion() != geometry);
     CHECK(ctx, bvh.Scene().Changes().empty());
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    // Palette retry invalidated the reference, so both instances must run.
+    CHECK(ctx, !gpu.usePartial);
+    gpu.pending = false;
+    world.Get<SkinComponent>(figures[1])->bonePalette = RandomPose(rng, 3u);
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && gpu.usePartial);
+    CHECK(ctx, gpu.selected.size() == 2u && gpu.selected.front() != gpu.selected.back());
+    CHECK(ctx, gpu.partial.size() == gpu.dispatches.size() && !gpu.partial.empty());
+    if (!gpu.partial.empty())
+    {
+        CHECK(ctx, gpu.partial.front().groups * 2u == gpu.dispatches.front().groups);
+        CHECK(ctx, !gpu.partial.front().refit && gpu.partial.back().refit);
+        const auto reused = gpu.partial.front().constants;
+        gpu.pending = false;
+        world.Get<SkinComponent>(figures[1])->bonePalette = RandomPose(rng, 3u);
+        update();
+        CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && gpu.usePartial);
+        CHECK(ctx, !gpu.partial.empty() && gpu.partial.front().constants == reused);
+    }
+    // A second extraction before dispatch must not lose the first change.
+    world.Get<SkinComponent>(figures[0])->bonePalette = RandomPose(rng, 3u);
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && !gpu.usePartial);
+    gpu.pending = false;
+    world.Get<SkinComponent>(figures[0])->bonePalette = RandomPose(rng, 3u);
+    update();
+    device.failAfter = 1; // bones succeed but new partial constants fail
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending && !gpu.usePartial);
+    CHECK(ctx, gpu.partial.empty() && gpu.dispatches.front().constants == jobs);
+#endif
     // The pool was uploaded again (bind pose): skin again though nothing moved.
     gpu.pending = false;
     CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 2u) && gpu.pending);
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    CHECK(ctx, !gpu.usePartial && gpu.partial.empty());
+#endif
 
     // One casts no shadow, the other goes.
     world.Get<MeshComponent>(figures[0])->castShadows = false;
@@ -7487,6 +7772,35 @@ void TestSkinnedMeshSceneBvh(test::TestContext& ctx)
     CHECK(ctx, bvh.SkinnedInstances().empty() && bvh.Bones().empty());
     CHECK_EQ(ctx, bvh.Scene().InstanceCount(), 0u);
     CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 2u) && !gpu.pending && !gpu.vertices.IsValid() && gpu.dispatches.empty());
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    EntityID crowd[32];
+    for (auto& figure : crowd)
+    {
+        figure = scene.CreateEntity("Crowd");
+        world.Add<MeshComponent>(figure, mesh);
+        world.Add<SkinComponent>(figure).bonePalette = RandomPose(rng, 3u);
+    }
+    scene.PropagateTransforms();
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 3u) && gpu.pending && gpu.entries.size() == 32u);
+    for (const unsigned moving : { 1u, 8u, 8u, 32u, 1u })
+    {
+        gpu.pending = false;
+        for (unsigned i = 0; i < 32u; i += 32u / moving)
+            world.Get<SkinComponent>(crowd[i])->bonePalette = RandomPose(rng, 3u);
+        update();
+        CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 3u) && gpu.pending);
+        CHECK(ctx, gpu.usePartial == (moving < 32u));
+        if (moving < 32u)
+            CHECK(ctx, std::count(gpu.selected.begin(), gpu.selected.end(), 1u) == moving);
+        unsigned skinGroups = 0u;
+        for (const auto& job : gpu.usePartial ? gpu.partial : gpu.dispatches)
+            if (!job.refit)
+                skinGroups += job.groups;
+        CHECK(ctx, !gpu.dispatches.empty() && skinGroups * 32u == gpu.dispatches.front().groups * moving);
+    }
+    sb::ReleaseSkinnedBvh(device, gpu);
+#endif
     device.Shutdown();
 }
 
@@ -7662,6 +7976,7 @@ int RunGiTests()
          .Add("Scene BVH: stationary GI preserves reflection instances", TestSceneBvhStationaryTlas)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
+         .Add("Wide TLAS: rotating instances and skipped uploads", TestWideTlasRotation)
          .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)
          .Add("Wide BVH: ray at an instance, same answer as the closest hit", TestWideBvhReaches)
          .Add("Wide BVH: deep trees stay within the stack, no hit lost", TestWideBvhDeepTreesKeepHits)
@@ -7678,6 +7993,7 @@ int RunGiTests()
          .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Surface cache: gather registration and ownership", TestGatherRegistration)
          .Add("Surface cache: world-space reuse and invalidation", TestSurfaceCacheReuse)
          .Add("Radiance cascades: longer average while the scene rests", TestRadianceCascadesCalm)
          .Add("Surface cache: light changes and packed prefix", TestCacheLightChanges)
@@ -7686,6 +8002,7 @@ int RunGiTests()
          .Add("Surface cache: partition keys and occlusion history at every scale", TestScPartition)
          .Add("Surface cache: bounded hit refresh and rotation", TestScRayDistribution)
          .Add("Surface cache: retention and collision chains under pressure", TestScCachePressure)
+         .Add("Surface cache: weighted lamp choice, occlusion and zero contribution", TestScLocalLightChoice)
          .Add("Radiance cascades: temporal ray coverage", TestRcRayCoverage)
          .Add("Radiance cascades: surface taps on slopes and arcs", TestRcSurfaceTaps)
          .Add("Radiance cascades: sparse ray layout and RGB9E5", TestRcRayStorage)

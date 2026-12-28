@@ -426,6 +426,42 @@ int3 ScCellOf(float3 p, uint bucket, float size)
     return (int3)floor(p / size);
 }
 
+// The dominant axis gives a stable 2D chart for any orientation. For each
+// bilinear tap, intersect its column with the local tangent plane. In P's
+// own column keep the registered cell even when the centre crosses a layer.
+int3 ScSurfaceTap(float3 P, float3 n, float size, uint bucket, uint i, out float weight)
+{
+    const uint axis = bucket / 2u;
+    const float3 a = float3(axis == 0u, axis == 1u, axis == 2u);
+    const float3 grid = P / size;
+    // First four taps are bilinear. Optional outer taps cover the rest
+    // of a 4x4 footprint while the first few cache rays arrive.
+    static const float2 taps[16] = {
+        float2(0,0), float2(1,0), float2(0,1), float2(1,1),
+        float2(-1,0), float2(-1,1), float2(2,0), float2(2,1),
+        float2(0,-1), float2(1,-1), float2(0,2), float2(1,2),
+        float2(-1,-1), float2(2,-1), float2(-1,2), float2(2,2)
+    };
+    const float3 offset = a.zxy * taps[i].x + a.yzx * taps[i].y;
+    const float3 delta = (offset - frac(grid - 0.5f)) * (1.0f - a);
+    const float3 w = 1.0f - abs(delta);
+    weight = i < 4u ? w.x * w.y * w.z : exp2(-dot(delta, delta));
+    const float3 centre = grid + delta;
+    const bool home = all(floor(centre) == floor(grid));
+    const float height = home ? 0.0f : dot(n, delta) / dot(n, a);
+    return ScCellOf((centre - a * height) * size, bucket, size);
+}
+
+// A chord on a circular surface is perpendicular to the sum of its end
+// normals. The symmetric distance therefore tolerates curvature while two
+// parallel sheets stay separated. Fade over the last half of the tolerance.
+float ScSurfaceWeight(float3 P, float3 n, float size, uint4 anchor)
+{
+    const float3 m = ScOctDecode(anchor.w);
+    const float separation = abs(dot(asfloat(anchor.xyz) - P, n + m));
+    return saturate(2.0f - separation * (8.0f / size)) * saturate(4.0f * dot(n, m) - 2.0f);
+}
+
 ScKey ScMakeKey(float3 p, float3 n)
 {
     const uint level = ScLevel(p);
@@ -505,6 +541,22 @@ float3 ScProbeIrradianceSH(uint probe, float3 n)
 // with geometry still ahead of it: it has not left the scene, so the sky (IBL,
 // ambient colour) must not count (an enclosed room larger than the ray length
 // would fill with sky light).
+#if defined(KROM_OPT_SKIP_SKY) && defined(SC_GATHER_RAYS)
+// Gather needs the two terms separately before deciding on sky visibility.
+float3 ScGlobalIrradiance(float3 n)
+{
+    if ((scFlags & SC_FLAG_IBL) != 0u)
+        return tIBLIrradiance.SampleLevel(sClamp, n, 0.0f).rgb;
+    return ambientColor.rgb * ambientColor.a * SC_PI;
+}
+
+float3 ScLocalProbeIrradiance(float3 p, float3 n, out float remaining)
+{
+    remaining = 1.0f;
+    if ((scFlags & SC_FLAG_PROBES) == 0u)
+        return 0.0f;
+    float3 probes = 0.0f;
+#else
 float3 ScFarFieldIrradiance(float3 p, float3 n, bool withGlobal)
 {
     float3 global = float3(0.0f, 0.0f, 0.0f);
@@ -518,6 +570,7 @@ float3 ScFarFieldIrradiance(float3 p, float3 n, bool withGlobal)
         return global;
     float3 probes = float3(0.0f, 0.0f, 0.0f);
     float remaining = 1.0f;
+#endif
     uint used = 0u;
     [loop] for (uint i = 0u; i < scProbeCount && i < 64u; ++i)
     {
@@ -538,6 +591,10 @@ float3 ScFarFieldIrradiance(float3 p, float3 n, bool withGlobal)
         if (++used >= 2u || remaining < 0.01f)
             break;
     }
+#if defined(KROM_OPT_SKIP_SKY) && defined(SC_GATHER_RAYS)
+    return probes;
+}
+#else
     return probes + global * remaining;
 }
 
@@ -545,6 +602,7 @@ float3 ScFarFieldIrradiance(float3 p, float3 n)
 {
     return ScFarFieldIrradiance(p, n, true);
 }
+#endif
 
 #endif // SC_WITH_ENVIRONMENT
 

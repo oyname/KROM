@@ -88,6 +88,8 @@ struct SceneRecord
 // Owned by the wrapper State (member sceneManager).
 struct SceneManagerState
 {
+    std::string environmentAsset;
+    uint64_t environmentRevision{};
     std::unordered_map<uint32_t, SceneRecord> scenes;
     // EntityID::value of every entry of every SceneRecord::rootEntities -> scene id.
     std::unordered_map<uint32_t, uint32_t>    rootScenes;

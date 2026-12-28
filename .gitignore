@@ -1,4 +1,5 @@
 # Build-Ausgaben
+__pycache__/
 /build/
 /out/
 /_deps/

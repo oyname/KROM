@@ -2006,10 +2006,34 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         value_ui::Checkbox(TranslateLabel("surface_cache.moving_receivers", "Moving objects receive GI only").c_str(),
                            &rendering.giMovingReceiversOnly);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.moving_receivers_tip"));
-        bool cascades = rendering.giGather != "screen_probes";
-        if (value_ui::Checkbox(TranslateLabel("radiance_cascades.enabled", "Radiance cascades").c_str(), &cascades))
-            rendering.giGather = cascades ? "cascades" : "screen_probes";
-        ImGui::SetItemTooltip("%s", Translate("radiance_cascades.enabled_tip"));
+        const auto providers = ctx.gatherProviders ? ctx.gatherProviders() : std::vector<std::string>{};
+        const auto hasProvider = [&](const std::string& id) {
+            return std::find(providers.begin(), providers.end(), id) != providers.end();
+        };
+        const auto providerLabel = [](const std::string& id) -> const char* {
+            if (id == "screen_probes") return "Screen Probes";
+            if (id == "cascades") return "Radiance Cascades";
+            if (id == "screen_probes_ddgi") return "Screen Probes + DDGI (experimental)";
+            if (id == "ddgi") return "DDGI (experimental)";
+            return id.c_str();
+        };
+        if (ImGui::BeginCombo(Translate("gi.provider"), providerLabel(rendering.giGather)))
+        {
+            for (const auto& id : providers)
+            {
+                ImGui::PushID(id.c_str());
+                if (ImGui::Selectable(providerLabel(id), id == rendering.giGather))
+                    rendering.giGather = id;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        const bool available = hasProvider(rendering.giGather);
+        const std::string active = available ? rendering.giGather :
+            (hasProvider("cascades") ? "cascades" : "screen_probes");
+        if (!available)
+            ImGui::TextDisabled("%s %s", Translate("gi.fallback"), providerLabel(active));
+        const bool cascades = active == "cascades";
         value_ui::Checkbox(TranslateLabel("surface_cache.fast", "Fast mode").c_str(), &rendering.giFast);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.fast_tip"));
         if (cascades)
@@ -2029,7 +2053,7 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
                 ImGui::SetItemTooltip("%s", Translate("radiance_cascades.rays_tip"));
             }
         }
-        else
+        else if (active == "screen_probes" || active == "screen_probes_ddgi")
         {
             int history = static_cast<int>(rendering.giGatherHistory);
             if (value_ui::SliderInt(TranslateLabel("surface_cache.gather_history", "History (frames)").c_str(),
@@ -2144,6 +2168,48 @@ static void DrawProjectSceneSettings(EditorFrameContext& ctx)
         if (canExport && ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", Translate("export.output_tip"));
     });
+
+    if (ctx.exportWeb)
+    {
+        SettingsSection("##settings_web", "settings.web_section", ICON_LC_GLOBE, [&] {
+            auto& settings = ctx.projectSettings;
+            const char* profiles[] = {Translate("menu.web_basic"), Translate("menu.web_quality")};
+            int profile = settings.webQuality ? 1 : 0;
+            if (value_ui::Combo(LocalizedLabel("menu.web_profile").c_str(), &profile, profiles, IM_ARRAYSIZE(profiles)))
+                settings.webQuality = profile == 1;
+            if (settings.webQuality)
+            {
+                auto effect = [&](const char* key, int bit) {
+                    bool enabled = (settings.webEffects & bit) != 0;
+                    if (value_ui::Checkbox(LocalizedLabel(key).c_str(), &enabled))
+                        settings.webEffects ^= bit;
+                };
+                effect("menu.web_shadows", 1);
+                effect("menu.web_ssr", 2);
+                effect("menu.web_gi", 4);
+                if (settings.webEffects & 4)
+                    effect("menu.web_cascades", 8);
+                else
+                    settings.webEffects &= ~8;
+            }
+#ifndef _WIN32
+            if (settings.webQuality)
+                value_ui::Checkbox(LocalizedLabel("settings.gpu_textures").c_str(), &settings.gpuTextures);
+            value_ui::Checkbox(LocalizedLabel("settings.asset_packs").c_str(), &settings.assetPacks);
+#endif
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float half = std::max(1.f, (ImGui::GetContentRegionAvail().x - spacing) * 0.5f);
+            ImGui::BeginDisabled(ctx.playActive || ctx.sceneLoadActive || ctx.currentProjectName.empty());
+            if (EditorSectionButton(LocalizedLabel("settings.web_preview").c_str(), half))
+                ctx.exportWeb(true);
+            ImGui::SameLine(0.f, spacing);
+            ImGui::BeginDisabled(!hasBuildScene);
+            if (EditorSectionButton(LocalizedLabel("menu.web_export").c_str(), half))
+                ctx.exportWeb(false);
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+        });
+    }
 
     // One list as in Unity's build settings: checkbox = in the build, number =
     // scene index, drag or arrows to reorder, play icon = make it the start scene.
@@ -3425,9 +3491,7 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
 {
     static bool exchangeOpen = false;
     exchange::Draw(ctx, exchangeOpen);
-    bool requestExport = false;
     bool requestWebPreview = false;
-    bool requestWebExport = false;
     bool requestResetLayout = false;
     RunFileShortcutActions(ctx);
     const bool canUndo = CanUndoEditorHistory(ctx.state);
@@ -3456,47 +3520,6 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
                 ctx.state.createProjectDialogOpen = true;
             if (ImGui::MenuItem(LocalizedLabel("project.open", ICON_LC_FOLDER_OPEN "  ", "…").c_str(), nullptr, false, static_cast<bool>(ctx.loadProject)))
                 ctx.state.openProjectDialogOpen = true;
-            if (ImGui::MenuItem(LocalizedLabel("menu.project_settings", ICON_LC_SETTINGS "  ", "…").c_str(), nullptr, false, !ctx.currentProjectName.empty()))
-                ctx.state.settingsWindowOpen = true;
-            if (ImGui::MenuItem(LocalizedLabel("menu.run_window", ICON_LC_MONITOR "  ").c_str(), nullptr, false,
-                                static_cast<bool>(ctx.playGame) && !ctx.currentProjectName.empty() &&
-                                !ctx.runtimeBuildActive && !ctx.playActive))
-            {
-                if (!ctx.playGame() && ctx.lastFileMessage.empty())
-                    ctx.lastFileMessage = Translate("status.run_failed");
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", Translate("menu.run_window_hint"));
-            if (ImGui::MenuItem(LocalizedLabel("menu.export_project", ICON_LC_PACKAGE "  ", "…").c_str(), nullptr, false,
-                                static_cast<bool>(ctx.exportProject) && !ctx.currentProjectName.empty() &&
-                                !ctx.runtimeBuildActive))
-            {
-                requestExport = true;
-            }
-            if (ctx.exportWeb)
-            {
-                const bool ready = !ctx.currentProjectName.empty() && !ctx.runtimeBuildActive && !ctx.sceneLoadActive;
-                if (ImGui::BeginMenu(Translate("menu.web_profile"),ready))
-                {
-                    if (ImGui::MenuItem(Translate("menu.web_basic"),nullptr,!ctx.webQuality))
-                        ctx.webQuality = false;
-                    if (ImGui::MenuItem(Translate("menu.web_quality"),nullptr,ctx.webQuality))
-                        ctx.webQuality = true;
-                    ImGui::Separator();
-                    auto option = [&](const char* key,int bit,bool enabled=true) {
-                        if (ImGui::MenuItem(Translate(key),nullptr,(ctx.webEffects & bit)!=0,ctx.webQuality && enabled))
-                            ctx.webEffects ^= bit;
-                    };
-                    option("menu.web_shadows",1);
-                    option("menu.web_ssr",2);
-                    option("menu.web_gi",4);
-                    option("menu.web_cascades",8,(ctx.webEffects & 4)!=0);
-                    if (!(ctx.webEffects & 4)) ctx.webEffects &= ~8;
-                    ImGui::EndMenu();
-                }
-                requestWebPreview = ImGui::MenuItem(Translate("menu.web_preview"), nullptr, false, ready);
-                requestWebExport = ImGui::MenuItem(Translate("menu.web_export"), nullptr, false, ready);
-            }
             ImGui::Separator();
             const bool inPrefab = IsInPrefabMode(ctx.state);
             if (ImGui::MenuItem(LocalizedLabel(inPrefab ? "menu.save_prefab" : "menu.save_scene", ICON_LC_SAVE "  ").c_str(),
@@ -3583,14 +3606,35 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
                         RunAfterSceneSaveCheck(ctx, name, [&ctx, name] { ctx.switchEditorScene(name, false); });
                 ImGui::EndMenu();
             }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu(LocalizedLabel("menu.project").c_str()))
+        {
+            const bool ready = !ctx.currentProjectName.empty() && !ctx.runtimeBuildActive &&
+                               !ctx.sceneLoadActive && !ctx.playActive;
+            if (ImGui::MenuItem(LocalizedLabel("menu.run_window", ICON_LC_MONITOR "  ").c_str(), nullptr, false,
+                                ready && static_cast<bool>(ctx.playGame)))
+            {
+                if (!ctx.playGame() && ctx.lastFileMessage.empty())
+                    ctx.lastFileMessage = Translate("status.run_failed");
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", Translate("menu.run_window_hint"));
+            if (ctx.exportWeb)
+                requestWebPreview = ImGui::MenuItem(LocalizedLabel("menu.web_preview", ICON_LC_GLOBE "  ").c_str(), nullptr, false, ready);
+
             ImGui::Separator();
-            if (ImGui::MenuItem(LocalizedLabel("menu.scenes_build", ICON_LC_SETTINGS "  ", "…").c_str()))
+            if (ImGui::MenuItem(LocalizedLabel("menu.scenes_build", ICON_LC_PACKAGE "  ", "…").c_str(),
+                                nullptr, false, !ctx.currentProjectName.empty()))
             {
                 ctx.state.projectSettingsScenePage = true;
                 ctx.state.settingsWindowOpen = true;
             }
+            if (ImGui::MenuItem(LocalizedLabel("menu.project_settings", ICON_LC_SETTINGS "  ", "…").c_str(), nullptr, false, !ctx.currentProjectName.empty()))
+                ctx.state.settingsWindowOpen = true;
             ImGui::EndMenu();
         }
+
         if (ImGui::BeginMenu(LocalizedLabel("menu.help").c_str()))
         {
             ImGui::TextDisabled("%s", Translate("menu.tools"));
@@ -3638,11 +3682,12 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
         ImGui::EndMainMenuBar();
     }
     ImGui::PopStyleVar();
-    if (requestWebPreview || requestWebExport)
-        ctx.exportWeb(requestWebPreview);
-    if (requestExport)
-        ImGui::OpenPopup(LocalizedLabel("export.title").c_str());
-    DrawExportConfirmation(ctx);
+    if (requestWebPreview)
+    {
+        if (ctx.resetProjectSettingsDraft)
+            ctx.resetProjectSettingsDraft();
+        ctx.exportWeb(true);
+    }
     DrawResetLayoutConfirm(ctx, requestResetLayout);
     DrawEditorToolbar(ctx);
     DrawEditorLogo(ctx);

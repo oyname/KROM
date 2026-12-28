@@ -462,6 +462,23 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
     using engine::renderer::addons::ssr::SsrTraceMode;
     const bool dxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
     using Resources = engine::renderer::addons::ssr::SsrGpuResources;
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+    if (dxc)
+    {
+        assets::ShaderAsset shader{};
+        shader.debugName = "ssr_packed_filter.ps";
+        shader.stage = assets::ShaderStage::Fragment;
+        shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        shader.entryPoint = "main";
+        shader.sourceCode = engine::renderer::addons::ssr::SsrPackedFilterShaderSource();
+        assets::CompiledShaderArtifact out{};
+        std::string error;
+        const bool ok = ShaderCompiler::CompileForTarget(shader, assets::ShaderTargetProfile::Vulkan_SPIRV, out, &error);
+        if (!ok)
+            std::fprintf(stderr, "test_hiz.cpp: %s: %s\n", shader.debugName.c_str(), error.c_str());
+        CHECK(ctx, ok);
+    }
+#endif
     struct Variant { SsrTraceMode mode; Resources::RayVariant rays; const char* name; int kernel = -1; };
     for (const auto& variant : {
         Variant{SsrTraceMode::RayTraced, Resources::MaterialOnly, "ssr_ray_reset.cs", Resources::RayReset},
@@ -505,6 +522,20 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
 void TestSsrRayComputeFits(test::TestContext& ctx)
 {
     using namespace engine::renderer::addons::ssr;
+    engine::renderer::FrameConstants a{};
+    a.cameraForward[2] = 1.f;
+    auto b = a;
+    b.cameraPosition[0] = 0.02f;
+    b.projMatrix[8] = 0.001f; // TAA jitter
+    CHECK(ctx, SsrMirrorCameraContinuous(a, b));
+    b.cameraPosition[0] = 2.f;
+    CHECK(ctx, !SsrMirrorCameraContinuous(a, b));
+    b = a;
+    b.cameraForward[2] = -1.f;
+    CHECK(ctx, !SsrMirrorCameraContinuous(a, b));
+    b = a;
+    b.projMatrix[5] = 0.25f;
+    CHECK(ctx, !SsrMirrorCameraContinuous(a, b));
     const uint64_t minimum = 128ull << 20u;   // Vulkan's guaranteed maxStorageBufferRange
     CHECK(ctx, SsrRayComputeFits(3840u, 2160u, minimum));
     CHECK(ctx, SsrRayComputeFits(4096u, 4096u, minimum));    // exactly 128 MiB

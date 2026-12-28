@@ -133,6 +133,9 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
     if (render.surfaceCacheResources)
     {
         engine::renderer::addons::surface_cache::SurfaceCacheSettings& gi = render.surfaceCacheResources->settings;
+#ifndef KROM_NO_SURFACE_CACHE
+        render.surfaceCacheResources->RequestGather(rendering.giGather);
+#endif
         gi.enabled          = rendering.giEnabled;
         gi.debugView        = engine::renderer::addons::surface_cache::SurfaceCacheDebugView::None;   // add-on default: Normal
         gi.rayBudget        = rendering.giRayBudgetK * 1000u;

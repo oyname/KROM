@@ -20,6 +20,7 @@
 #include "renderer/ShaderRuntime.hpp"
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 
 namespace engine::renderer::addons::forward {
@@ -36,6 +37,25 @@ constexpr uint32_t kViewIdleExtractions = 600u;
 constexpr uint32_t kConstantCopies = 4u;   // several views per frame, none waits for the last frame's copy
 // Offsets repeat after 8 frames (Halton 2/3), like Unreal's TemporalAASamples default.
 constexpr uint32_t kJitterSamples = 8u;
+
+// Fixed at startup: the shader signatures and render targets must agree.
+int MotionDebug()
+{
+    static const int mode = [] {
+        const char* v = std::getenv("KROM_TAA_DEBUG");
+        return v && v[0] >= '1' && v[0] <= '3' && !v[1] ? v[0] - '0' : 0;
+    }();
+    return mode;
+}
+
+bool DepthHistory()
+{
+    static const bool enabled = [] {
+        const char* v = std::getenv("KROM_TAA_DEPTH");
+        return (v && std::strcmp(v, "1") == 0) || MotionDebug() != 0;
+    }();
+    return enabled;
+}
 // Share of the new frame in the result while the history is valid (Unreal's
 // TAA uses 0.04; a little more converges faster after the history was clipped).
 constexpr float kCurrentWeight = 0.05f;
@@ -78,6 +98,9 @@ VSOutput main(uint id : SV_VertexID)
 //  - All colour maths runs in YCoCg scaled by 1 / (1 + luma), so one very
 //    bright pixel does not dominate the box or the blend.
 constexpr const char* kResolvePsHlsl = R"(
+#ifdef TAA_DEPTH_HISTORY
+Texture2D<float> tPreviousDepth : register(t12);
+#endif
 Texture2D    tDepth   : register(t8);
 Texture2D    tColor   : register(t9);
 Texture2D    tHistory : register(t10);
@@ -164,7 +187,11 @@ float3 SampleHistory(float2 uv, float2 size, float2 texel)
     return max(sum / (wTop + wLeft + wMid + wRight + wBottom), 0.0f);
 }
 
+#ifdef TAA_DEPTH_HISTORY
+float4 main(PSInput IN, out float savedDepth : SV_Target1) : SV_Target0
+#else
 float4 main(PSInput IN) : SV_TARGET
+#endif
 {
     uint width, height;
     tColor.GetDimensions(width, height);
@@ -176,6 +203,9 @@ float4 main(PSInput IN) : SV_TARGET
     const float2 uv = IN.pos.xy * texel;
 
     const float4 current = tColor.Load(int3(pixel, 0));
+#ifdef TAA_DEPTH_HISTORY
+    savedDepth = tDepth.Load(int3(pixel, 0)).r;
+#endif
     if (taaParams.x < 0.5f)
         return current;
 
@@ -224,11 +254,23 @@ float4 main(PSInput IN) : SV_TARGET
 #else
     float2 objectMotion = float2(1000.0f, 1000.0f);
 #endif
+#ifdef TAA_DEPTH_HISTORY
+    float expected = nearest == 0.0f ? 0.0f : clipLast.z / clipLast.w;
+#endif
     if (taaParams.w > 0.5f)
     {
+#ifdef TAA_DEPTH_HISTORY
+        const float4 record = tMotion.Load(int3(motionPixel, 0));
+        if (record.x < 100.0f && nearest > 0.0f && abs(record.w - nearest) < max(1e-6f, nearest * 0.02f))
+        {
+            objectMotion = record.xy;
+            expected = record.z;
+        }
+#else
         const float2 drawn = tMotion.Load(int3(motionPixel, 0)).rg;
         if (drawn.x < 100.0f)
             objectMotion = drawn;
+#endif
     }
     if (objectMotion.x < 100.0f)
         motion = objectMotion;
@@ -236,6 +278,36 @@ float4 main(PSInput IN) : SV_TARGET
     if (any(historyUv < 0.0f) || any(historyUv > 1.0f))
         return current;
 
+#ifdef TAA_DEPTH_HISTORY
+    const int2 oldPixel = clamp(int2(historyUv * size), 0, maxPixel);
+    // The dilated motion belongs to the nearest tap. Test that same
+    // surface at its previous position. Jitter and MSAA can move a thin
+    // silhouette by a texel even when the object stands still.
+    const int2 oldTap = clamp(oldPixel + nearestOffset, 0, maxPixel);
+    const float oldDepth = tPreviousDepth.Load(int3(oldTap, 0));
+    float delta = abs(expected - oldDepth) / max(max(expected, oldDepth), 1e-6f);
+    [branch] if (delta > 0.015f)
+    {
+        [unroll] for (int j = 0; j < 9; ++j)
+        {
+            if (j == 4) continue;
+            const int2 tap = clamp(oldTap + int2(j % 3 - 1, j / 3 - 1), 0, maxPixel);
+            const float d = tPreviousDepth.Load(int3(tap, 0));
+            delta = min(delta, abs(expected - d) / max(max(expected, d), 1e-6f));
+        }
+    }
+    const float travel = length(motion * size);
+    const float reject = expected < 0.0f || expected > 1.0f ? 1.0f :
+        smoothstep(0.015f, 0.09f, delta) * smoothstep(0.1f, 1.5f, travel);
+#if TAA_DEBUG == 1
+    return float4(saturate(0.5f + motion * size / 40.0f), objectMotion.x < 100.0f ? 1.0f : 0.0f, 1);
+#elif TAA_DEBUG == 2
+    return float4(saturate(delta * 20.0f), saturate(abs(expected - nearest) / max(nearest, 1e-6f) * 20.0f), 0, 1);
+#elif TAA_DEBUG == 3
+    return float4(reject, 0, reject, 1);
+#endif
+    if (reject >= 1.0f) return current;
+#endif
     const float3 mean = m1 / 9.0f;
     const float3 deviation = sqrt(max(m2 / 9.0f - mean * mean, 0.0f));
     const float3 lo = max(mean - taaParams.z * deviation, boxMin);
@@ -252,7 +324,11 @@ float4 main(PSInput IN) : SV_TARGET
     if (furthest > 1.0f)
         history = middle + offset / furthest;
 
-    const float3 resolved = lerp(history, Compress(current.rgb), saturate(taaParams.y));
+    float currentWeight = saturate(taaParams.y);
+#ifdef TAA_DEPTH_HISTORY
+    currentWeight = lerp(currentWeight, 1.0f, reject);
+#endif
+    const float3 resolved = lerp(history, Compress(current.rgb), currentWeight);
     return float4(Expand(resolved), current.a);
 }
 )";
@@ -362,13 +438,25 @@ struct PSInput
     float4 clipLast : TEXCOORD1;
 };
 
+#ifdef TAA_DEPTH_HISTORY
+float4 main(PSInput IN) : SV_TARGET
+#else
 float2 main(PSInput IN) : SV_TARGET
+#endif
 {
+#ifdef TAA_DEPTH_HISTORY
+    if (IN.clipNow.w <= 1e-4f || IN.clipLast.w <= 1e-4f)
+        return float4(0, 0, -1, IN.pos.z);
+    const float3 now = IN.clipNow.xyz / IN.clipNow.w;
+    const float3 last = IN.clipLast.xyz / IN.clipLast.w;
+    return float4((now.xy - last.xy) * float2(0.5f, -0.5f), last.z, now.z);
+#else
     if (IN.clipNow.w <= 1e-4f || IN.clipLast.w <= 1e-4f)
         return float2(1000.0f, 1000.0f);   // not in the last picture: no object motion
     const float2 now = IN.clipNow.xy / max(IN.clipNow.w, 1e-4f);
     const float2 last = IN.clipLast.xy / max(IN.clipLast.w, 1e-4f);
     return float2(now.x - last.x, last.y - now.y) * 0.5f;   // clip to texture coordinates
+#endif
 }
 )";
 
@@ -403,6 +491,9 @@ ShaderHandle CompileTaaShader(IDevice& device, assets::ShaderTargetProfile targe
     if (define)
         asset.sourceCode = std::string("#define ") + define + "\n" + source;
 
+    if (DepthHistory() && (source == kMotionPsHlsl || (source == kResolvePsHlsl && !define)))
+        asset.sourceCode = "#define TAA_DEPTH_HISTORY 1\n#define TAA_DEBUG " + std::to_string(MotionDebug()) + "\n" + asset.sourceCode;
+
     const ShaderStageMask stageMask = stage == assets::ShaderStage::Vertex
         ? ShaderStageMask::Vertex : ShaderStageMask::Fragment;
 
@@ -429,6 +520,11 @@ PipelineHandle CreateFullscreenPipeline(IDevice& device, ShaderHandle vs, Shader
     desc.shaderStages.push_back({ ps, ShaderStageMask::Fragment });
     desc.topology                 = PrimitiveTopology::TriangleList;
     desc.colorFormat              = Format::RGBA16_FLOAT;
+    if (DepthHistory() && depthFormat == Format::Unknown)
+    {
+        desc.extraColorCount = 1u;
+        desc.extraColorFormats[0] = Format::R32_FLOAT;
+    }
     desc.depthFormat              = depthFormat;
     desc.sampleCount              = 1u;
     desc.rasterizer.cullMode      = CullMode::None;
@@ -440,6 +536,11 @@ PipelineHandle CreateFullscreenPipeline(IDevice& device, ShaderHandle vs, Shader
 
 void ReleaseView(IDevice& device, TaaViewState& view)
 {
+    for (auto& target : view.depthHistory)
+    {
+        if (target.IsValid()) device.DestroyRenderTarget(target);
+        target = {};
+    }
     for (RenderTargetHandle& target : view.history)
     {
         if (target.IsValid())
@@ -491,11 +592,18 @@ bool EnsureViewTargets(IDevice& device, TaaViewState& view, uint32_t width, uint
         desc.hasColor = true;
         desc.debugName = i == 0u ? "ForwardTaa_History0" : "ForwardTaa_History1";
         view.history[i] = device.CreateRenderTarget(desc);
+        if (DepthHistory())
+        {
+            desc.colorFormat = Format::R32_FLOAT;
+            desc.debugName = "ForwardTaa_DepthHistory";
+            view.depthHistory[i] = device.CreateRenderTarget(desc);
+            if (!view.depthHistory[i].IsValid()) { ReleaseView(device, view); return false; }
+        }
     }
     RenderTargetDesc motionDesc{};
     motionDesc.width = width;
     motionDesc.height = height;
-    motionDesc.colorFormat = Format::RG16_FLOAT;
+    motionDesc.colorFormat = DepthHistory() ? Format::RGBA16_FLOAT : Format::RG16_FLOAT;
     motionDesc.hasDepth = false;
     motionDesc.hasColor = true;
     motionDesc.debugName = "ForwardTaa_Motion";
@@ -653,7 +761,7 @@ PipelineHandle MotionPipeline(IDevice& device, TaaGpuResources& res, uint32_t st
                 VertexSemantic::BoneIndex, Format::RGBA32_UINT, 0u, stride - kSkinStreamBytes + 16u });
         }
         desc.topology                 = PrimitiveTopology::TriangleList;
-        desc.colorFormat              = Format::RG16_FLOAT;
+        desc.colorFormat              = DepthHistory() ? Format::RGBA16_FLOAT : Format::RG16_FLOAT;
         desc.depthFormat              = kSceneDepthFormat;
         desc.sampleCount              = 1u;
         desc.rasterizer.cullMode      = material.cullMode;
@@ -1051,7 +1159,11 @@ bool EnsureTaaResources(IDevice& device, TaaGpuResources& res)
                                                      "ForwardTaaMotionSkinnedVS", "KROM_SKINNED");
     res.motionPixelShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kMotionPsHlsl, "ForwardTaaMotionPS");
     // Motion from the depth prepass (Vulkan only, see BeginTaaPrepassMotion).
-    if (target == assets::ShaderTargetProfile::Vulkan_SPIRV)
+    // Extended motion needs four channels. Use the existing moved-object
+    // draw path on both backends and keep the shared RG prepass unchanged.
+    if (DepthHistory())
+        Debug::Log("TAA: previous depth enabled, debug view %d", MotionDebug());
+    if (!DepthHistory() && target == assets::ShaderTargetProfile::Vulkan_SPIRV)
     {
         res.noMotionPixelShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kNoMotionPsHlsl,
                                                    "ForwardTaaNoMotionPS");
@@ -1157,6 +1269,11 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
     {
         ICommandList::RenderPassBeginInfo rp{};
         rp.renderTarget = target;
+        if (DepthHistory() && target == view.history[next])
+        {
+            rp.extraColorTargets[0] = view.depthHistory[next];
+            rp.extraColorTargetCount = 1u;
+        }
         rp.clearColor = false;   // every pixel is written
         rp.clearDepth = false;
         cmd.BeginRenderPass(rp);
@@ -1201,12 +1318,22 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
                                                          : TextureHandle::Invalid();
     const PipelineHandle resolvePipeline = !prepassMotion ? res.resolvePipeline
         : view.prepassMotionSamples > 1u ? res.resolvePrepassMsPipeline : res.resolvePrepassPipeline;
+    TextureHandle oldDepth{};
+    if (DepthHistory())
+    {
+        oldDepth = device.GetRenderTargetColorTexture(view.depthHistory[last]);
+        cmd.TransitionResource(oldDepth, ResourceState::Unknown, ResourceState::ShaderRead);
+        cmd.TransitionResource(device.GetRenderTargetColorTexture(view.depthHistory[next]),
+                               ResourceState::Unknown, ResourceState::RenderTarget);
+    }
     const auto bindResolveInputs = [&]
     {
         cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::PassSRV1, sourceTex, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::PassSRV2, lastTex, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::HistoryBuffer, motionTex, ShaderStageMask::Fragment);
+        if (DepthHistory())
+            cmd.SetShaderResource(TexSlots::BloomTexture, oldDepth, ShaderStageMask::Fragment);
         if (prepassMotion)
             cmd.SetShaderResource(TexSlots::BloomTexture, prepassMotionTex, ShaderStageMask::Fragment);
     };
@@ -1219,7 +1346,7 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
     cmd.SetSampler(SamplerSlots::LinearClamp, SamplerSlots::LinearClamp, ShaderStageMask::Fragment);
     cmd.Draw(3u, 1u, 0u, 0u);
     unbind();
-    if (prepassMotion)
+    if (prepassMotion || DepthHistory())
         cmd.SetShaderResource(TexSlots::BloomTexture, TextureHandle::Invalid(), ShaderStageMask::Fragment);
     cmd.EndRenderPass();
 

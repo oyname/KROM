@@ -72,6 +72,7 @@ struct TaaViewState
     float    previousViewProj[16] = {};
     uint32_t idleExtractions = 0u;
     // Moved objects: screen-space motion of this frame (RG16F) and the buffers of the draws.
+    RenderTargetHandle depthHistory[2]{}; // optional reversed depth matching the colour history
     TaaMotionTracker tracker;
     RenderTargetHandle motion;
     struct MotionBuffers

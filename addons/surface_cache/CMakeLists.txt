@@ -17,3 +17,8 @@ target_link_libraries(engine_surface_cache
         engine_scene_bvh
         engine_lighting
 )
+
+option(KROM_VULKAN_GROUP_CELL_RAYS "Group visible surface-cache rays on Vulkan" OFF)
+if(KROM_VULKAN_GROUP_CELL_RAYS)
+    target_compile_definitions(engine_surface_cache PRIVATE KROM_VULKAN_GROUP_CELL_RAYS=1)
+endif()

@@ -56,6 +56,54 @@ struct Probe
         return h;
     }
     bool verified = false;
+    bool TestStorageBindings()
+    {
+        const uint32_t input[] = {1, 4, 9, 16};
+        auto source = Upload(input, BufferType::Structured);
+        auto first = Upload(input, BufferType::Structured);
+        auto second = Upload(input, BufferType::Structured);
+        const uint32_t uniform[] = {2, 0, 0, 0};
+        auto multiply = Upload(uniform, BufferType::Constant);
+        auto add = Upload(uniform, BufferType::Constant);
+        const char *shader = R"(
+@group(0) @binding(0) var<uniform> multiplier:vec4u;
+@group(0) @binding(1) var<uniform> increment:vec4u;
+@group(0) @binding(16) var<storage, read> src:array<u32>;
+@group(0) @binding(48) var<storage, read_write> a:array<u32>;
+@group(0) @binding(49) var<storage, read_write> b:array<u32>;
+@compute @workgroup_size(4) fn main(@builtin(global_invocation_id) id:vec3u) {
+    a[id.x]=src[id.x]*multiplier.x;
+    b[id.x]=a[id.x]+increment.x;
+})";
+        PipelineDesc d{};
+        d.pipelineClass = PipelineClass::Compute;
+        d.shaderStages.push_back({device->CreateShaderFromSource(shader, ShaderStageMask::Compute), ShaderStageMask::Compute});
+        auto program = device->CreatePipeline(d);
+        const uint32_t groups[] = {1, 1, 1};
+        BufferDesc desc{};
+        desc.type = BufferType::Raw;
+        desc.usage = ResourceUsage::IndirectArgs;
+        desc.byteSize = sizeof(groups);
+        auto args = device->CreateBuffer(desc);
+        if (!program || !source || !first || !second || !multiply || !add || !args ||
+            !device->UploadBufferData(args, groups, sizeof(groups))) return false;
+        auto cmd = device->CreateCommandList();
+        cmd->Begin();
+        cmd->SetPipeline(program);
+        cmd->SetConstantBuffer(0, multiply, ShaderStageMask::Compute);
+        cmd->SetConstantBuffer(1, add, ShaderStageMask::Compute);
+        cmd->SetShaderResource(0, source, ShaderStageMask::Compute);
+        cmd->SetUnorderedAccess(0, first, ShaderStageMask::Compute);
+        cmd->SetUnorderedAccess(1, second, ShaderStageMask::Compute);
+        cmd->DispatchIndirect(args, 0);
+        cmd->End();
+        cmd->Submit();
+        return kromgpu::ReadBufferAsync(*device, second, [](auto values) {
+            if (values.size()!=4 || values[0]!=4 || values[1]!=10 || values[2]!=20 || values[3]!=34)
+                return kromgpu::Get().Error("Multiple storage binding mismatch", {});
+            std::puts("KROM: verified multiple bindings and indirect dispatch");
+        });
+    }
     bool TestCompute()
     {
         const uint32_t input[] = {1, 4, 9, 16};
@@ -131,7 +179,7 @@ struct Probe
         pipeline = device->CreatePipeline(pd);
         pd.colorFormat = Format::RGBA8_UNORM;
         offscreen = device->CreatePipeline(pd);
-        return pipeline && offscreen && uniforms && ib && vb && TestCompute();
+        return pipeline && offscreen && uniforms && ib && vb && TestCompute() && TestStorageBindings();
     }
     bool Draw(uint32_t w, uint32_t h)
     {

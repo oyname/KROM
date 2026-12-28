@@ -486,6 +486,10 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     const auto legacy = ReadProjectSettings(JsonParser::Parse(R"({"name":"Legacy"})", error));
     CHECK_EQ(ctx, legacy.assetPacks, false);
     CHECK_EQ(ctx, legacy.gpuTextures, false);
+    CHECK_EQ(ctx, legacy.webQuality, false);
+    CHECK_EQ(ctx, legacy.webEffects, 3);
+    const auto noGi = ReadProjectSettings(JsonParser::Parse(R"({"settings":{"webEffects":11}})", error));
+    CHECK_EQ(ctx, noGi.webEffects, 3);
     CHECK(ctx, error.empty());
     CHECK_EQ(ctx, legacy.width, 1280);
     CHECK_EQ(ctx, legacy.uiReferenceWidth, 1920);
@@ -521,6 +525,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.exportBuild = 1;
     settings.assetPacks = true;
     settings.gpuTextures = true;
+    settings.webQuality = true;
+    settings.webEffects = 15;
     settings.uiReferenceWidth = 1080;
     settings.uiReferenceHeight = 1920;
     settings.gravity.y = -3.5f;
@@ -618,12 +624,19 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, highProject.rendering.shadowLocalResolution, 2048u);
     CHECK(ctx, !highProject.rendering.giEnabled);
     CHECK_EQ(ctx, GetRenderQualityLevel(highProject.rendering), RenderQualityLevel::Custom);
-    // GI values are clamped, unknown names fall back.
+    // Clamp numeric values, preserve third-party gather IDs across saves.
     const auto oddGi = ReadProjectSettings(JsonParser::Parse(
         R"({"settings":{"rendering":{"giEnabled":false,"giGather":"x","giCascadeSpacing":5,"giGatherHistory":1,"giStrength":-1,"giQuality":"ultra","giRayLength":500,"giRayBudgetK":1,"giCellSize":9,"giCacheHistory":1}}})",
         error));
     CHECK(ctx, oddGi.rendering.giStored);
-    CHECK_EQ(ctx, oddGi.rendering.giGather, std::string("cascades"));
+    CHECK_EQ(ctx, oddGi.rendering.giGather, std::string("x"));
+    JsonWriter externalGi;
+    externalGi.BeginObject();
+    WriteProjectSettings(externalGi, oddGi);
+    externalGi.EndObject();
+    const auto restoredGi = ReadProjectSettings(JsonParser::Parse(externalGi.GetString(), error));
+    CHECK(ctx, error.empty());
+    CHECK_EQ(ctx, restoredGi.rendering.giGather, std::string("x"));
     CHECK_EQ(ctx, oddGi.rendering.giCascadeSpacing, 1.0f);
     CHECK_EQ(ctx, oddGi.rendering.giGatherHistory, 4u);
     CHECK_EQ(ctx, oddGi.rendering.giStrength, 0.0f);
@@ -660,6 +673,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.exportBuild, settings.exportBuild);
     CHECK_EQ(ctx, result.assetPacks, settings.assetPacks);
     CHECK_EQ(ctx, result.gpuTextures, settings.gpuTextures);
+    CHECK_EQ(ctx, result.webQuality, settings.webQuality);
+    CHECK_EQ(ctx, result.webEffects, settings.webEffects);
     CHECK_EQ(ctx, result.uiReferenceWidth, settings.uiReferenceWidth);
     CHECK_EQ(ctx, result.uiReferenceHeight, settings.uiReferenceHeight);
     CHECK_EQ(ctx, result.gravity.y, settings.gravity.y);

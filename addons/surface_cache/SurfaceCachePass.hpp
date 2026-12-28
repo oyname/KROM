@@ -105,7 +105,6 @@ public:
 
 private:
     void BuildApplyPass(const PassBuildContext& ctx, const std::string& resolveToken) const;
-    void BuildGatherPass(const PassBuildContext& ctx, const std::string& resolveToken) const;
     void BuildFarShadowPass(const PassBuildContext& ctx) const;
 
     std::shared_ptr<SurfaceCacheGpuResources> m_resources;

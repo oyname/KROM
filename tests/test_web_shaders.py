@@ -10,8 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out"
 cache = (OUT/"web/CMakeCache.txt").read_text(encoding="utf-8")
 dxc = Path(re.search(r"^dxc:FILEPATH=(.*)$",cache,re.M)[1])
-dawn = Path(re.search(r"^KROM_DAWN_ROOT:PATH=(.*)$",cache,re.M)[1])
-tint, = dawn.glob("Dawn-*/bin/tint.exe")
+tint = Path(re.search(r"^KROM_WEB_TINT:FILEPATH=(.*)$",cache,re.M)[1])
 
 
 def sha(path):

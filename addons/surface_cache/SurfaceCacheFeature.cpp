@@ -1,6 +1,7 @@
 #include "addons/surface_cache/Bindings.hpp"
 #include "SurfaceCacheFeature.hpp"
 #include "SurfaceCachePass.hpp"
+#include "SurfaceCacheGather.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
 
 #include "assets/AssetRegistry.hpp"
@@ -579,8 +580,89 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
                static_cast<uint32_t>(bench.passes.size()), SurfaceCacheBench::kWarmupFrames, SurfaceCacheBench::kFrames);
 }
 
+bool SurfaceCacheGpuResources::RegisterGather(std::string id, std::shared_ptr<ISurfaceCacheGather> provider,
+                                              bool asDefault)
+{
+    if (id.empty() || id == "screen_probes" || !provider)
+        return false;
+    for (const auto& entry : m_gathers)
+        if (entry.second == provider)
+            return false;
+    if ((asDefault && !m_defaultId.empty()) || !m_gathers.emplace(id, std::move(provider)).second)
+        return false;
+    if (asDefault)
+        m_defaultId = std::move(id);
+    ResolveGather();
+    return true;
+}
+
+std::vector<std::string> SurfaceCacheGpuResources::GatherIds() const
+{
+    std::vector<std::string> ids{"screen_probes"};
+    for (const auto& entry : m_gathers)
+        ids.push_back(entry.first);
+    std::sort(ids.begin() + 1, ids.end());
+    return ids;
+}
+
+void SurfaceCacheGpuResources::RequestGather(const std::string& id)
+{
+    if (m_requestedId == id)
+        return;
+    m_requestedId = id;
+    ResolveGather();
+}
+
+void SurfaceCacheGpuResources::ResolveGather()
+{
+    auto it = m_gathers.find(m_requestedId);
+    const bool missing = it == m_gathers.end() && m_requestedId != "screen_probes";
+    m_missingGatherWarning = missing && !m_requestedId.empty();
+    if (missing)
+        it = m_gathers.find(m_defaultId);
+    const auto next = it == m_gathers.end() ? nullptr : it->second;
+    if (next != m_selectedGather)
+    {
+        if (m_selectedGather)
+            m_selectedGather->SetEnabled(false);
+        ++m_gatherRevision;
+        m_selectedGather = next;
+        m_selectedId = next ? it->first : "screen_probes";
+        RequestSurfaceCacheReset(*this);
+    }
+}
+
+void SurfaceCacheGpuResources::ResetGatherHistory()
+{
+    if (m_selectedGather)
+        m_selectedGather->ResetHistory();
+}
+
+void SurfaceCacheGpuResources::TickGather()
+{
+    if (m_selectedGather)
+        m_selectedGather->SetEnabled(settings.enabled && settings.apply && supported);
+    if (!settings.enabled || !m_missingGatherWarning)
+        return;
+    m_missingGatherWarning = false;
+    Debug::LogWarning("GI provider '%s' unavailable, using '%s'", m_requestedId.c_str(), m_selectedId.c_str());
+}
+
+bool SurfaceCacheGpuResources::UnregisterGather(const std::string& id, const ISurfaceCacheGather& owner)
+{
+    const auto it = m_gathers.find(id);
+    if (it == m_gathers.end() || it->second.get() != &owner)
+        return false;
+    if (id == m_defaultId)
+        m_defaultId.clear();
+    m_gathers.erase(it);
+    ResolveGather();
+    return true;
+}
+
 void RequestSurfaceCacheReset(SurfaceCacheGpuResources& res)
 {
+    res.ResetGatherHistory();
     // A hidden output consumes its own reset when it renders again.
     for (auto& [key, state] : res.worlds)
         if (state)
@@ -625,6 +707,7 @@ bool SurfaceCacheBenchRunning(const SurfaceCacheGpuResources& res) noexcept
 void TickSurfaceCache(SurfaceCacheGpuResources& res, const GpuPassTimingReport& report)
 {
     ++res.frameCounter;
+    res.TickGather();
 
     // Release grids of outputs that have been idle for a while (e.g. ended Play).
     if (res.device)

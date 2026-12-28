@@ -17,6 +17,7 @@ Context &Get()
 }
 void Context::Error(const char *reason, wgpu::StringView message)
 {
+    if (state != Status::Lost && state != Status::OutOfMemory) state = Status::Failed;
     failed = true;
     std::string text(reason);
     if (message.data)
@@ -36,14 +37,28 @@ void Context::Error(const char *reason, wgpu::StringView message)
         button.textContent='Neu starten';
         button.onclick=()=>location.reload();
         p.append(' ',button);
-        document.getElementById('status').textContent='';
+        document.getElementById('status').textContent=String();
         document.body.prepend(p);
     }, text.c_str());
 // clang-format on
 #endif
 }
+void Context::Stop()
+{
+    ++generation;
+    ready = false;
+    state = Status::Shutdown;
+    width = height = 0;
+    surface = nullptr;
+    device = nullptr;
+    adapter = nullptr;
+}
 void Context::Start(void *hwnd)
 {
+    Stop();
+    failed = false;
+    state = Status::Initializing;
+    const auto epoch = generation.load();
     instance = wgpu::CreateInstance();
     wgpu::SurfaceDescriptor sd{};
 #ifdef __EMSCRIPTEN__
@@ -69,32 +84,48 @@ void Context::Start(void *hwnd)
 #endif
     instance.RequestAdapter(
         &options, wgpu::CallbackMode::AllowProcessEvents,
-        [this](wgpu::RequestAdapterStatus status, wgpu::Adapter a, wgpu::StringView message) {
+        [this, epoch](wgpu::RequestAdapterStatus status, wgpu::Adapter a, wgpu::StringView message) {
+            if (generation != epoch) return;
             if (status != wgpu::RequestAdapterStatus::Success)
                 return Error("Adapter", message);
             adapter = std::move(a);
             wgpu::DeviceDescriptor desc{};
+            wgpu::FeatureName features[2]{};
+            if (adapter.HasFeature(wgpu::FeatureName::IndirectFirstInstance))
+                features[desc.requiredFeatureCount++] = wgpu::FeatureName::IndirectFirstInstance;
+            desc.requiredFeatures = features;
 #ifdef __EMSCRIPTEN__
             const auto bc = wgpu::FeatureName::TextureCompressionBC;
             if (EM_ASM_INT({ return Module['kromBC'] ? 1 : 0; }))
             {
                 if (!adapter.HasFeature(bc)) return Error("BC unavailable on selected adapter",{});
-                desc.requiredFeatureCount = 1;
-                desc.requiredFeatures = &bc;
+                features[desc.requiredFeatureCount++] = bc;
             }
 #endif
-            desc.SetUncapturedErrorCallback([](const wgpu::Device &, wgpu::ErrorType, wgpu::StringView msg) {
-                Get().Error("WebGPU validation", msg);
+            desc.SetUncapturedErrorCallback([](const wgpu::Device &source, wgpu::ErrorType type, wgpu::StringView msg) {
+                if (source.Get() != Get().device.Get() || Get().failed) return;
+                if (type == wgpu::ErrorType::Validation)
+                {
+                    Get().state = Status::Validation;
+                    fprintf(stderr, "WebGPU validation: %s\n", std::string(std::string_view(msg)).c_str());
+                    return;
+                }
+                if (type == wgpu::ErrorType::OutOfMemory) Get().state = Status::OutOfMemory;
+                Get().Error("WebGPU device error", msg);
             });
             desc.SetDeviceLostCallback(
                 wgpu::CallbackMode::AllowProcessEvents,
-                [this](const wgpu::Device &, wgpu::DeviceLostReason reason, wgpu::StringView msg) {
-                    if (reason != wgpu::DeviceLostReason::Destroyed)
+                [this, epoch](const wgpu::Device &, wgpu::DeviceLostReason, wgpu::StringView msg) {
+                    if (generation == epoch && !failed)
+                    {
+                        state = Status::Lost;
                         Error("Device lost. Restart game", msg);
+                    }
                 });
             adapter.RequestDevice(
                 &desc, wgpu::CallbackMode::AllowProcessEvents,
-                [this](wgpu::RequestDeviceStatus s, wgpu::Device d, wgpu::StringView msg) {
+                [this, epoch](wgpu::RequestDeviceStatus s, wgpu::Device d, wgpu::StringView msg) {
+                    if (generation != epoch || failed) return;
                     if (s != wgpu::RequestDeviceStatus::Success)
                         return Error("Device", msg);
                     device = std::move(d);
@@ -113,6 +144,7 @@ void Context::Start(void *hwnd)
                     printf("WebGPU ready. Adapter/device maxTextureDimension2D %u/%u, bind groups %u/%u\n",
                            supported.maxTextureDimension2D, enabled.maxTextureDimension2D, supported.maxBindGroups,
                            enabled.maxBindGroups);
+                    state = Status::Ready;
                     ready = true;
                 });
         });
@@ -143,10 +175,13 @@ wgpu::TextureView Context::Acquire()
     {
     case wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal:
     case wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal:
+        state = Status::Ready;
         return current.texture.CreateView();
     case wgpu::SurfaceGetCurrentTextureStatus::Timeout:
+        state = Status::Unavailable;
         return {};
     case wgpu::SurfaceGetCurrentTextureStatus::Outdated: {
+        state = Status::Outdated;
         auto w = width;
         width = 0;
         Resize(w, height);

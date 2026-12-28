@@ -25,6 +25,10 @@
 
 namespace engine::renderer::addons::radiance_cascades {
 
+inline constexpr const char* kShaderExperiments[] = {
+    "KROM_OPT_CASCADES", "KROM_OPT_RC_STABLE"
+};
+
 struct RadianceCascadesSettings
 {
     bool  enabled = false;

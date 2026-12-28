@@ -31,6 +31,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -403,6 +404,7 @@ struct CompilerPaths
 {
     std::filesystem::path shaderCacheDir;
     std::filesystem::path engineAssetDir;
+    std::map<assets::ShaderTargetProfile, std::vector<std::string>> sourceDefines;
 };
 
 static std::mutex g_compilerPathsMutex;
@@ -1126,7 +1128,7 @@ static bool CompileBackendArtifact(const assets::ShaderAsset& asset,
 // -----------------------------------------------------------------------------
 bool CacheFirstCompile(const assets::ShaderAsset& asset,
                        assets::ShaderTargetProfile target,
-                       const std::vector<std::string>& defines,
+                       std::vector<std::string> defines,
                        assets::CompiledShaderArtifact& outCompiled,
                        std::string* outError,
                        bool cacheOnly)
@@ -1144,6 +1146,14 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
     {
         SetError(outError, "shader asset has neither source nor bytecode");
         return false;
+    }
+    const auto& byTarget = t_compilePaths->sourceDefines;
+    if (const auto it = byTarget.find(target); it != byTarget.end())
+    {
+        for (const auto& name : it->second)
+            if (!name.empty() && bundle.preprocessedSource.find(name) != std::string::npos &&
+                std::find(defines.begin(), defines.end(), name) == defines.end())
+                defines.push_back(name);
     }
     outCompiled = {};
     outCompiled.target             = target;
@@ -1256,6 +1266,16 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
 } // namespace engine::renderer::internal
 
 namespace engine::renderer {
+void ShaderCompiler::SetSourceDefines(assets::ShaderTargetProfile target, std::vector<std::string> names)
+{
+    internal::ChangeCompilerPaths([&](internal::CompilerPaths& config) {
+        if (names.empty())
+            config.sourceDefines.erase(target);
+        else
+            config.sourceDefines[target] = std::move(names);
+    });
+}
+
 void ShaderCompiler::SetCacheDirectory(const std::filesystem::path& dir) noexcept
 {
     internal::ChangeCompilerPaths([&](internal::CompilerPaths& paths) { paths.shaderCacheDir = dir; });

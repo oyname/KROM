@@ -51,6 +51,19 @@ struct SkinnedBvhGpu
         bool         refit = false;
     };
     std::vector<Dispatch> dispatches;
+#if defined(KROM_EXPERIMENT_POSE_REFIT)
+    // Each batch covers one kernel level. The endpoints index the original
+    // immutable job buffers, including empty ranges for shallower trees.
+    struct Batch
+    {
+        uint32_t first = 0u;
+        std::vector<uint32_t> ends;
+    };
+    std::vector<Batch> batches; // skin, then refit deepest to root
+    std::vector<uint8_t> selected;
+    std::vector<Dispatch> partial;
+    bool usePartial = false;
+#endif
 
     // What the job lists were made from.
     struct Entry

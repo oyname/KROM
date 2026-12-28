@@ -30,7 +30,7 @@
 #include <string_view>
 #include <vector>
 
-namespace engine::renderer::addons::scene_bvh { class SceneBvhResources; }
+namespace engine::renderer::addons::scene_bvh { class SceneBvhResources; struct SceneBvhWorld; }
 namespace engine::renderer::addons::surface_cache { struct SurfaceCacheGpuResources; }
 
 namespace engine::renderer::addons::ssr {
@@ -70,6 +70,8 @@ inline constexpr FrameParameterBlockDesc kSsrFrameParameterBlock{"krom-ssr", 7u,
 // GTAO is off, SSR creates it.
 inline constexpr std::string_view kSceneCompositeResource = "GTAOComposite";
 
+[[nodiscard]] bool SsrMirrorCameraContinuous(const FrameConstants& last, const FrameConstants& now) noexcept;
+
 struct SsrGpuResources
 {
     ShaderHandle   vsFullscreen;
@@ -97,6 +99,22 @@ struct SsrGpuResources
     PipelineHandle pipelineRayReset;
     PipelineHandle pipelineRayList;
     PipelineHandle pipelineRayOutput;
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+    ShaderHandle   psPackedFilter;
+    PipelineHandle pipelinePackedFilter;
+#endif
+    // Only reuse consecutive, same-view frames. Interleaved views keep tracing
+    // normally without borrowing each other's reflected objects.
+    struct MirrorHistory
+    {
+        BufferHandle previous{}, current{};
+        uint64_t capacity = 0, failedBytes = UINT64_MAX;
+        std::weak_ptr<const scene_bvh::SceneBvhWorld> scene;
+        uint64_t frame = 0, viewKey = 0, pool = 0;
+        uint32_t width = 0, height = 0, instances = 0;
+        FrameConstants camera{};
+        PipelineHandle pipeline{};
+    } mirror;
     BufferHandle   rayResult;
     BufferHandle   rayList;
     BufferHandle   rayArgs;
@@ -129,6 +147,9 @@ void DestroySsrResources(IDevice& device, SsrGpuResources& res);
     SsrTraceMode mode, SsrGpuResources::RayVariant variant = SsrGpuResources::Cached);
 // Source of SsrFilter or SsrComposite.
 [[nodiscard]] const std::string& SsrFilterShaderSource(bool composite);
+#if defined(KROM_EXPERIMENT_SSR_BUFFER)
+[[nodiscard]] const std::string& SsrPackedFilterShaderSource();
+#endif
 // Whether SSR needs the scene BVH: the ray mode is on and any of its shaders, compute
 // or fragment, can trace. On Vulkan the fragment ones only exist once a view needs them.
 [[nodiscard]] bool SsrRaysWanted(const SsrGpuResources& res) noexcept;

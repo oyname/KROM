@@ -153,7 +153,9 @@ class WebDelivery(unittest.TestCase):
             p = build/name
             p.parent.mkdir(parents=True,exist_ok=True)
             p.write_bytes(b"test")
-        (build/"CMakeCache.txt").write_text("dxc:FILEPATH="+str(build/"dxc.exe"))
+        (build/"CMakeCache.txt").write_text(
+            "dxc:FILEPATH=" + str(build/"dxc.exe") +
+            "\nKROM_WEB_TINT:FILEPATH=" + str(build/"dawn/Dawn-test/bin/tint.exe"))
         (build/"bin/krom.html").write_text('<script>window.Module={}</script><script src="krom.js"></script>')
         (project/"Assets/Scenes").mkdir(parents=True)
         (project/"Assets/Scenes/Menu.json").write_text('{"image":"a.png"}')

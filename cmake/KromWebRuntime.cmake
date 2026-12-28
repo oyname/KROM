@@ -67,9 +67,8 @@ target_link_options(krom_web_ibl PRIVATE -O1 -sENVIRONMENT=node -sNODERAWFS=1
     -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sEXIT_RUNTIME=1)
 set_target_properties(krom_web_ibl PROPERTIES SUFFIX ".js" JOB_POOL_LINK wasm_link)
 
-target_sources(engine_krom_wrapper_web PRIVATE addons/webgpu/Scene.cpp
-    addons/webgpu/Quality.cpp addons/shadow/ShadowViewBuilder.cpp)
-target_link_libraries(engine_krom_wrapper_web PRIVATE krom_webgpu_api)
+add_subdirectory(addons/web_renderer)
+target_link_libraries(engine_krom_wrapper_web PRIVATE engine_web_renderer)
 
 function(web_game target source)
     add_executable(${target} "${source}" addons/webgpu/Launcher.cpp)
@@ -114,3 +113,6 @@ if(KROM_WEB_PROJECT)
         endif()
     endforeach()
 endif()
+
+web_game(webgpu_room_test tests/webgpu_room.cpp)
+set_target_properties(webgpu_room_test PROPERTIES EXCLUDE_FROM_ALL TRUE)

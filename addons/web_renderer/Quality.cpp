@@ -1,8 +1,8 @@
 #include "Quality.hpp"
-#include "BlockUpload.hpp"
+#include "addons/webgpu/BlockUpload.hpp"
 #include "assets/PreparedTexture.hpp"
 #include "core/PathUtf8.hpp"
-#include "Context.hpp"
+#include "addons/webgpu/Native.hpp"
 #include "collision/SceneBvh.hpp"
 #include "renderer/IBLCacheSerializer.hpp"
 #include "addons/shadow/ShadowViewBuilder.hpp"
@@ -20,14 +20,9 @@ using namespace engine;
 using namespace engine::renderer;
 using namespace engine::math;
 
-wgpu::TextureView NativeView(IDevice &, TextureHandle);
-
+using namespace engine::rendergraph;
 namespace
 {
-std::string environmentPath;
-float exposureEv{};
-WebLightingSettings lightingSettings{};
-uint64_t sceneRevision{};
 using F = wgpu::TextureFormat;
 using Entry = wgpu::BindGroupEntry;
 constexpr F hdr = F::RGBA16Float;
@@ -115,15 +110,16 @@ Entry Bind(uint32_t slot, const wgpu::Sampler &s)
     e.sampler = s;
     return e;
 }
-template<class Pipeline>
-wgpu::BindGroup Group(const Pipeline &pipeline, std::initializer_list<Entry> entries)
+struct Bindings
 {
-    wgpu::BindGroupDescriptor desc{};
-    desc.layout = pipeline.GetBindGroupLayout(0);
-    desc.entryCount = entries.size();
-    desc.entries = entries.begin();
-    return Get().device.CreateBindGroup(&desc);
-}
+    BindGroups &groups;
+    explicit Bindings(IDevice &dev) : groups(DeviceGroups(dev)) {}
+    template<class P>
+    wgpu::BindGroup Group(const P &pipeline, std::initializer_list<Entry> entries)
+    {
+        return groups.Find(pipeline, entries);
+    }
+};
 wgpu::ShaderModule Shader(const char *path)
 {
     std::ifstream in(path);
@@ -406,8 +402,9 @@ struct Draw
 
 // Reuse KROM's packed TLAS/BLAS and their own version counters. The browser
 // owns two probe sets, so no compute pass aliases a sampled subresource.
-struct Indirect
+struct Indirect : Bindings
 {
+    using Bindings::Bindings;
     // Do not truncate the path count to zero on detailed meshes. The very
     // same count determines allocation, link offsets and both GPU dispatches.
     struct Paint { Vec4 diffuse,emission; uint32_t first,count,taps,linkOffset; };
@@ -683,7 +680,8 @@ struct Indirect
         auto command=encoder.Finish();
         Get().device.GetQueue().Submit(1,&command);
         staging.MapAsync(wgpu::MapMode::Read,0,sizeof(rays),wgpu::CallbackMode::AllowProcessEvents,
-            [staging,expected](wgpu::MapAsyncStatus status,wgpu::StringView reason){
+            [staging,expected,epoch=Get().generation.load()](wgpu::MapAsyncStatus status,wgpu::StringView reason){
+                if (epoch != Get().generation || Get().failed) return;
                 if (status!=wgpu::MapAsyncStatus::Success) return Get().Error("BVH readback",reason);
                 const auto *actual=static_cast<const Vec4*>(staging.GetConstMappedRange());
                 bool pass=true;
@@ -703,69 +701,109 @@ struct Indirect
             });
     }
 
-    void Record(wgpu::CommandEncoder &encoder,const wgpu::Buffer &frame,const wgpu::TextureView &depth,
+    enum class Stage { Scatter, Update, Propagate, Far, Gather };
+    void Record(Stage stage, wgpu::CommandEncoder &encoder,const wgpu::Buffer &frame,const wgpu::TextureView &depth,
                 const wgpu::TextureView &factors,
                 const wgpu::TextureView &prefilter,const wgpu::Sampler &clamp)
     {
-        if (reuse) return;
-        if (updateCache)
+        if (stage == Stage::Scatter)
         {
-            if (localCount)
-            {
-                auto pass=encoder.BeginComputePass();
-                pass.SetPipeline(scatter);
-                pass.SetBindGroup(0,Group(scatter,{Bind(0,frame),Bind(17,top),Bind(18,instances),
-                                                   Bind(19,nodes),Bind(20,triangles),Bind(21,materials),
-                                                   Bind(32,emitters)}));
-                pass.DispatchWorkgroups(pathCount/64);
-                pass.End();
-            }
-            // All bounces use identical deterministic rays. Trace the geometry
-            // once per change, then propagate radiance along those exact hits.
-            {
-                auto pass=encoder.BeginComputePass();
-                pass.SetPipeline(update);
-                pass.SetBindGroup(0,Group(update,{Bind(0,frame),Bind(13,prefilter),Bind(15,clamp),
-                                               Bind(17,top),Bind(18,instances),Bind(19,nodes),Bind(20,triangles),
-                                               Bind(21,materials),Bind(28,cache),Bind(31,links)}));
-                pass.DispatchWorkgroups(bvh.InstanceCount(),64);
-                pass.End();
-            }
-            for (uint32_t step=1;step<6;++step)
-            {
-                std::swap(cache,previousCache);
-                auto pass=encoder.BeginComputePass();
-                pass.SetPipeline(propagate);
-                pass.SetBindGroup(0,Group(propagate,{Bind(21,materials),Bind(28,cache),
-                                                     Bind(30,previousCache),Bind(31,links)}));
-                pass.DispatchWorkgroups(bvh.InstanceCount(),64);
-                pass.End();
-            }
-        }
-        if (verify) CheckRays();
-        auto dispatch=[&](const wgpu::ComputePipeline &pipeline,wgpu::BindGroup group,uint32_t step) {
             auto pass=encoder.BeginComputePass();
-            pass.SetPipeline(pipeline);
-            pass.SetBindGroup(0,group);
-            pass.DispatchWorkgroups((width+step-1)/step,(height+step-1)/step);
+            pass.SetPipeline(scatter);
+            pass.SetBindGroup(0,Group(scatter,{Bind(0,frame),Bind(17,top),Bind(18,instances),
+                                               Bind(19,nodes),Bind(20,triangles),Bind(21,materials),
+                                               Bind(32,emitters)}));
+            pass.DispatchWorkgroups(pathCount/64);
             pass.End();
-        };
-        if (split)
-        {
-            dispatch(farCascade,Group(farCascade,{Bind(0,frame),Bind(1,depth),Bind(5,factors),
-                Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
-                Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,farField),Bind(28,cache)}),16);
         }
-        dispatch(gather,Group(gather,{Bind(0,frame),Bind(1,depth),Bind(5,factors),
-            Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
-            Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,light[current]),
-            Bind(23,geo[current]),Bind(24,light[1-current]),Bind(25,geo[1-current]),Bind(26,farField),Bind(28,cache),
-            Bind(32,emitters)}),8);
+        else if (stage == Stage::Update)
+        // All bounces use identical deterministic rays. Trace the geometry
+        // once per change, then propagate radiance along those exact hits.
+        {
+            auto pass=encoder.BeginComputePass();
+            pass.SetPipeline(update);
+            pass.SetBindGroup(0,Group(update,{Bind(0,frame),Bind(13,prefilter),Bind(15,clamp),
+                                           Bind(17,top),Bind(18,instances),Bind(19,nodes),Bind(20,triangles),
+                                           Bind(21,materials),Bind(28,cache),Bind(31,links)}));
+            pass.DispatchWorkgroups(bvh.InstanceCount(),64);
+            pass.End();
+        }
+        else if (stage == Stage::Propagate)
+        {
+            std::swap(cache,previousCache);
+            auto pass=encoder.BeginComputePass();
+            pass.SetPipeline(propagate);
+            pass.SetBindGroup(0,Group(propagate,{Bind(21,materials),Bind(28,cache),
+                                                 Bind(30,previousCache),Bind(31,links)}));
+            pass.DispatchWorkgroups(bvh.InstanceCount(),64);
+            pass.End();
+        }
+        else
+        {
+            auto dispatch=[&](const wgpu::ComputePipeline &pipeline,wgpu::BindGroup group,uint32_t step) {
+                auto pass=encoder.BeginComputePass();
+                pass.SetPipeline(pipeline);
+                pass.SetBindGroup(0,group);
+                pass.DispatchWorkgroups((width+step-1)/step,(height+step-1)/step);
+                pass.End();
+            };
+            if (stage == Stage::Far)
+            {
+                dispatch(farCascade,Group(farCascade,{Bind(0,frame),Bind(1,depth),Bind(5,factors),
+                    Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
+                    Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,farField),Bind(28,cache)}),16);
+            }
+            else dispatch(gather,Group(gather,{Bind(0,frame),Bind(1,depth),Bind(5,factors),
+                Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
+                Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,light[current]),
+                Bind(23,geo[current]),Bind(24,light[1-current]),Bind(25,geo[1-current]),Bind(26,farField),Bind(28,cache),
+                Bind(32,emitters)}),8);
+        }
     }
 };
 
-struct Quality
+struct Quality final : QualityPipeline, Bindings
 {
+    IDevice &dev;
+    std::string environmentPath;
+    WebLightingSettings lightingSettings{};
+    float exposureEv{};
+    uint64_t sceneRevision{};
+    bool reported{}, gi{};
+    uint32_t cascades{};
+    uint64_t generation{};
+    // Imported resources keep their handles until their native allocation changes.
+    struct ImportedView { wgpu::TextureView view; TextureHandle handle; };
+    struct ImportedBuffer { wgpu::Buffer buffer; BufferHandle handle; };
+    std::array<ImportedView, 9> views{};
+    std::array<ImportedBuffer, 13> buffers{};
+    void SyncImports()
+    {
+        size_t i = 0;
+        for (auto &view : {indirect.light[0], indirect.light[1], indirect.geo[0], indirect.geo[1],
+                           indirect.farField, irradiance, prefilter, brdf, sky})
+        {
+            auto &item = views[i++];
+            if (item.view.Get() == view.Get()) continue;
+            if (item.handle) dev.DestroyTexture(item.handle);
+            item = {view, RegisterView(dev, view)};
+            ++generation;
+        }
+        if (indirect.previousCache && buffers[4].buffer.Get() == indirect.previousCache.Get())
+            std::swap(buffers[4], buffers[5]);
+        i = 0;
+        for (auto &buffer : {frame, histogram, exposure, meterParams, indirect.cache, indirect.previousCache,
+                             indirect.links, indirect.emitters, indirect.top, indirect.instances, indirect.materials,
+                             indirect.nodes, indirect.triangles})
+        {
+            auto &item = buffers[i++];
+            if (item.buffer.Get() == buffer.Get()) continue;
+            if (item.handle) dev.DestroyBuffer(item.handle);
+            item = {buffer, buffer ? RegisterBuffer(dev, buffer) : BufferHandle{}};
+            ++generation;
+        }
+    }
+
     uint64_t revision = ~uint64_t{};
     Indirect indirect;
     wgpu::RenderPipeline surface, caster, lighting, trace, blur, composite;
@@ -777,7 +815,7 @@ struct Quality
     wgpu::RenderPipeline colorMip, dataMip;
     wgpu::TextureView irradiance, prefilter, brdf, sky;
     uint32_t levels{};
-    wgpu::TextureView atlas, depth, base, normals, emission, factors, color, weight, specular, hits, filtered;
+
     uint32_t width{}, height{}, tile{};
     std::unordered_map<std::string,wgpu::TextureView> textures;
     std::unordered_map<std::string,Vec4> textureMeans;
@@ -788,7 +826,7 @@ struct Quality
     bool enabled{}, contacts{}, localLimitReported{};
     wgpu::Buffer empty;
 
-    Quality()
+    explicit Quality(IDevice &device) : Bindings(device), dev(device), indirect(device)
     {
         int settings = EM_ASM_INT({
             const q = new URLSearchParams(location.search);
@@ -914,7 +952,7 @@ struct Quality
         {
             indirect.history = false;
             tile = resolution;
-            atlas = Image(z32,tile*2,tile*2);
+            ++generation;
         }
         if (w == width && h == height) return;
         const uint64_t bytes = uint64_t(w)*h*72 + uint64_t(tile)*tile*16 +
@@ -923,16 +961,6 @@ struct Quality
         width = w;
         height = h;
         indirect.Resize(mask&4 ? w : 1,mask&4 ? h : 1);
-        depth = Image(z32,w,h);
-        base = Image(hdr,w,h);
-        normals = Image(hdr,w,h);
-        emission = Image(hdr,w,h);
-        factors = Image(F::RGBA8Unorm,w,h);
-        color = Image(hdr,w,h);
-        weight = Image(hdr,w,h);
-        specular = Image(hdr,w,h);
-        hits = Image(hdr,w,h);
-        filtered = Image(hdr,w,h);
     }
 
     wgpu::TextureView Texture(assets::AssetPipeline &assets, assets::AssetRegistry &registry,
@@ -1228,7 +1256,7 @@ struct Quality
         return bounds;
     }
 
-    void Render(IDevice &dev, ISwapchain &sc, ecs::World &world, const RenderView &view, collision::AABB bounds)
+    bool PrepareFrame(ISwapchain &sc, ecs::World &world, const RenderView &view, collision::AABB bounds)
     {
         Frame f{};
         f.vp = view.projection * view.view;
@@ -1278,9 +1306,20 @@ struct Quality
                    view.backgroundMode == BackgroundMode::Skybox && levels ? 1.f : 0.f};
         f.sun = {sun.color*intensity,0};
         auto &s = sun.shadowSettings;
-        uint32_t cascades = (mask&1) && view.enableShadows && intensity && sun.castShadows && s.enabled ?
+        cascades = (mask&1) && view.enableShadows && intensity && sun.castShadows && s.enabled ?
                             std::clamp(s.cascadeCount,1u,4u) : 0u;
-        Resize(sc.GetWidth(),sc.GetHeight(),cascades ? std::clamp(s.resolution,128u,2048u) : 1u);
+        const auto resolution = cascades ? std::clamp(s.resolution,128u,2048u) : 1u;
+        uint64_t w = sc.GetWidth(), h = sc.GetHeight();
+        const auto bytes = w*h*72 + uint64_t(resolution)*resolution*16 +
+            (mask&4 ? ((w+7)/8)*((h+7)/8)*32 + ((w+15)/16)*((h+15)/16)*512 : 0);
+        if (bytes > 384ull*1024*1024)
+        {
+            if (!reported) std::puts("KROM basic: quality attachments would exceed 384 MiB");
+            reported = true;
+            indirect.history = false;
+            return false;
+        }
+        Resize(sc.GetWidth(),sc.GetHeight(),resolution);
         f.flags = {float(mask),float(debug),float(width),float(height)};
         f.lightInfo.w = lightingSettings.farShadows && (mask&4) ? 1.f : 0.f;
         f.shadow = {float(cascades),float(tile),s.strength,s.normalBias};
@@ -1301,9 +1340,9 @@ struct Quality
                 auto p = f.inverseVP * Vec4{(j&1) ? 1.f : -1.f,(j&2) ? 1.f : -1.f,h.z/h.w,1};
                 corners[j] = p.xyz()*(1.f/p.w);
             }
-            addons::shadow::ShadowRequest req{};
+            engine::addons::shadow::ShadowRequest req{};
             req.effectiveResolution = tile;
-            addons::shadow::ShadowViewBuilder::BuildDirectional(sun,transform,bounds,bounds,req,&corners);
+            engine::addons::shadow::ShadowViewBuilder::BuildDirectional(sun,transform,bounds,bounds,req,&corners);
             const auto &v = req.views.front();
             f.lightVP[i] = v.viewProj;
             texels[i] = 2.f/(v.proj.m[0][0]*tile);
@@ -1321,103 +1360,237 @@ struct Quality
         }
         auto &device = Get().device;
         device.GetQueue().WriteBuffer(frame,0,&f,sizeof(f));
-        auto encoder = device.CreateCommandEncoder();
-        auto geometry = [&](wgpu::RenderPassEncoder pass,bool shadows) {
-            pass.SetPipeline(shadows ? caster : surface);
-            for (unsigned i=0;i<(shadows ? cascades : 1u);++i)
+        gi = (int(f.flags.x)&4) != 0;
+        if (gi && indirect.verify) indirect.CheckRays();
+        SyncImports();
+        return true;
+    }
+
+    bool Prepare(const SceneInputs &in, const RenderView &view) override
+    {
+        if (!enabled) return false;
+        sceneRevision = in.revision;
+        const auto &path = in.environment;
+        environmentPath = path.starts_with("/project/ibl/") && path.ends_with(".iblcache") &&
+            path.find("..")==std::string::npos ? path : "";
+        const auto &r = in.settings;
+        const auto &ae = in.tonemap.autoExposure;
+        exposureEv = in.tonemap.exposureEv;
+        lightingSettings = {r.giFarShadows, in.tonemap.exposureMode == engine::renderer::addons::forward::ExposureMode::Auto,
+            {r.ssrIntensity,r.ssrMaxRoughness,r.ssrMaxDistance,r.ssrThickness},
+            {ae.minEv,ae.maxEv,ae.toBrightSpeed,ae.toDarkSpeed}};
+        if (revision != sceneRevision) groups.Clear();
+        RefreshScene();
+        auto bounds = Collect(in.world,in.assets,in.registry,view);
+        if (draws.empty()) { indirect.history = false; return false; }
+        return PrepareFrame(in.swapchain,in.world,view,bounds);
+    }
+
+    uint64_t Structure() const override
+    {
+        return (generation<<8) | ((buffers[4].handle.value > buffers[5].handle.value)<<7) | 1u | (gi<<1) | (indirect.current<<2) | (indirect.reuse<<3) |
+            (indirect.updateCache<<4) | ((indirect.localCount!=0)<<5) | (lightingSettings.autoExposure<<6);
+    }
+
+    void GeometryPass(wgpu::RenderPassEncoder pass, bool shadows)
+    {
+        pass.SetPipeline(shadows ? caster : surface);
+        for (unsigned i=0;i<(shadows ? cascades : 1u);++i)
+        {
+            if (shadows) pass.SetViewport((i%2)*tile,(i/2)*tile,tile,tile,0,1);
+            for (auto &draw : draws)
             {
-                if (shadows) pass.SetViewport((i%2)*tile,(i/2)*tile,tile,tile,0,1);
-                for (auto &draw : draws)
+                if (shadows && !draw.casts) continue;
+                pass.SetBindGroup(0,shadows ? draw.shadow : draw.surface);
+                pass.SetVertexBuffer(0,draw.mesh->vertices);
+                pass.SetIndexBuffer(draw.mesh->indices,wgpu::IndexFormat::Uint32);
+                pass.DrawIndexed(draw.mesh->faces.size(),1,0,0,i);
+            }
+        }
+        pass.End();
+    }
+
+    void Screen(wgpu::RenderPassEncoder pass, const wgpu::RenderPipeline &pipeline,
+                std::initializer_list<Entry> bindings)
+    {
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0,Group(pipeline,bindings));
+        pass.Draw(3);
+        pass.End();
+    }
+
+    void Build(RenderGraph &graph, RGResourceID output) override
+    {
+        auto colorTarget = [&](const char *name, Format fmt = Format::RGBA16_FLOAT) {
+            return graph.CreateTransientRenderTarget(name,width,height,fmt,RGResourceKind::ColorTexture);
+        };
+        auto texture = [this](const RGExecContext &ec, RGResourceID id) {
+            return NativeView(dev,ec.GetTexture(id));
+        };
+        auto storage = [&](const char *name, size_t index) {
+            auto id = graph.ImportRenderTarget({}, {}, name, 0, 0, Format::Unknown, false, RGResourceKind::StorageBuffer);
+            graph.SetResourceBinding(id, {}, {}, buffers[index].handle);
+            return id;
+        };
+        auto atlas = graph.CreateTransientRenderTarget("Sun atlas",tile*2,tile*2,Format::D32_FLOAT,RGResourceKind::ShadowMap);
+        auto depth = graph.CreateTransientRenderTarget("Depth",width,height,Format::D32_FLOAT,RGResourceKind::DepthStencil);
+        auto base = colorTarget("Base"), normals = colorTarget("Normals"), emission = colorTarget("Emission");
+        auto factors = colorTarget("Factors",Format::RGBA8_UNORM);
+        auto color = colorTarget("HDR"), weight = colorTarget("Reflection weight"), specular = colorTarget("Specular");
+        auto constants = storage("Frame",0);
+        auto irradianceId = graph.ImportTexture(views[5].handle,"Irradiance");
+        auto prefilterId = graph.ImportTexture(views[6].handle,"Prefilter");
+        auto brdfId = graph.ImportTexture(views[7].handle,"BRDF");
+        auto skyId = graph.ImportTexture(views[8].handle,"Sky");
+        graph.AddPass("Web.Shadows").ReadTexture(constants).WriteDepthStencil(atlas)
+            .Execute([=,this](const RGExecContext &ec) {
+                GeometryPass(Begin(NativeEncoder(*ec.cmd),"Directional cascades",{},texture(ec,atlas)),true);
+            });
+        graph.AddPass("Web.Surface").ReadTexture(constants).WriteDepthStencil(depth)
+            .WriteRenderTarget(base).WriteRenderTarget(normals).WriteRenderTarget(emission).WriteRenderTarget(factors)
+            .Execute([=,this](const RGExecContext &ec) {
+                GeometryPass(Begin(NativeEncoder(*ec.cmd),"Surface",{texture(ec,base),texture(ec,normals),
+                    texture(ec,emission),texture(ec,factors)},texture(ec,depth)),false);
+            });
+
+        const auto top = storage("TLAS",8), instances = storage("Instances",9), materials = storage("Materials",10);
+        const auto nodes = storage("BLAS",11), triangles = storage("Triangles",12);
+        const auto current = indirect.current;
+        RGResourceID light, geo;
+        if (gi && !indirect.reuse)
+        {
+            using Stage = Indirect::Stage;
+            auto record = [=,this](Stage stage) {
+                return [=,this](const RGExecContext &ec) {
+                    bool samples = stage == Stage::Far || stage == Stage::Gather;
+                    indirect.Record(stage,NativeEncoder(*ec.cmd),frame,
+                        samples ? texture(ec,depth) : nullptr, samples ? texture(ec,factors) : nullptr,prefilter,clamp);
+                };
+            };
+            auto scene = [&](const char *name) {
+                auto pass = graph.AddPass(name,RGPassType::Compute);
+                pass.ReadTexture(constants).ReadTexture(top).ReadTexture(instances)
+                    .ReadTexture(nodes).ReadTexture(triangles).ReadTexture(materials);
+                return pass;
+            };
+            auto emitters = storage("Emitters",7);
+            auto cache = storage("Surface radiance",4);
+            if (indirect.updateCache)
+            {
+                if (indirect.localCount)
+                    scene("Web.GI.Scatter").WriteStorageBuffer(emitters).Execute(record(Stage::Scatter));
+                auto links = storage("Surface links",6);
+                scene("Web.GI.Update").ReadTexture(prefilterId).WriteStorageBuffer(cache)
+                    .WriteStorageBuffer(links).Execute(record(Stage::Update));
+                // Distinct logical versions of the two alternating physical buffers.
+                for (unsigned step=1;step<6;++step)
                 {
-                    if (shadows && !draw.casts) continue;
-                    pass.SetBindGroup(0,shadows ? draw.shadow : draw.surface);
-                    pass.SetVertexBuffer(0,draw.mesh->vertices);
-                    pass.SetIndexBuffer(draw.mesh->indices,wgpu::IndexFormat::Uint32);
-                    pass.DrawIndexed(draw.mesh->faces.size(),1,0,0,i);
+                    auto name = "Web.GI.Bounce" + std::to_string(step);
+                    auto next = storage(name.c_str(),4+(step&1));
+                    graph.AddPass(name.c_str(),RGPassType::Compute).ReadTexture(cache).ReadTexture(links)
+                        .ReadTexture(materials).WriteStorageBuffer(next).Execute(record(Stage::Propagate));
+                    cache = next;
                 }
             }
-            pass.End();
-        };
-        geometry(Begin(encoder,"Directional cascades",{},atlas),true);
-        geometry(Begin(encoder,"Surface",{base,normals,emission,factors},depth),false);
-        if (int(f.flags.x)&4)
-            indirect.Record(encoder,frame,depth,factors,prefilter,clamp);
-        auto screen = [&](wgpu::RenderPassEncoder pass, const wgpu::RenderPipeline &pipeline,
-                          std::initializer_list<Entry> bindings) {
-            pass.SetPipeline(pipeline);
-            pass.SetBindGroup(0,Group(pipeline,bindings));
-            pass.Draw(3);
-            pass.End();
-        };
-        screen(Begin(encoder,"HDR lighting",{color,weight,specular}),lighting,
-               {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(3,base),Bind(4,emission),
-                Bind(5,factors),Bind(6,atlas),Bind(7,compare),Bind(12,irradiance),Bind(13,prefilter),
-                Bind(14,brdf),Bind(15,clamp),Bind(16,indirect.light[indirect.current]),
-                Bind(27,indirect.geo[indirect.current]),Bind(30,sky),
-                Bind(17,indirect.top ? indirect.top : empty),Bind(18,indirect.instances ? indirect.instances : empty),
-                Bind(19,indirect.nodes ? indirect.nodes : empty),Bind(20,indirect.triangles ? indirect.triangles : empty)});
+            auto farField = graph.ImportTexture(views[4].handle,"Far field");
+            if (indirect.split)
+                scene("Web.GI.Far").ReadTexture(depth).ReadTexture(factors).ReadTexture(prefilterId)
+                    .ReadTexture(cache).WriteStorageBuffer(farField).Execute(record(Stage::Far));
+            auto history = [&](unsigned index, const char *name) {
+                return graph.ImportHistoryPair({},views[index+current].handle,{},views[index+1-current].handle,
+                    name,(width+7)/8,(height+7)/8,Format::RGBA16_FLOAT);
+            };
+            auto radiance = history(0,"Radiance"), geometry = history(2,"Probe geometry");
+            light = radiance.current;
+            geo = geometry.current;
+            scene("Web.GI.Gather").ReadTexture(depth).ReadTexture(factors).ReadTexture(prefilterId)
+                .ReadTexture(cache).ReadTexture(emitters).ReadTexture(farField)
+                .ReadHistoryBuffer(radiance.prev).ReadHistoryBuffer(geometry.prev)
+                .WriteHistoryBuffer(light).WriteHistoryBuffer(geo).Execute(record(Stage::Gather));
+        }
+        else
+        {
+            light = graph.ImportTexture(views[current].handle,"Stored radiance");
+            geo = graph.ImportTexture(views[2+current].handle,"Stored geometry");
+        }
+        graph.AddPass("Web.Lighting").ReadTexture(constants).ReadTexture(atlas).ReadTexture(depth)
+            .ReadTexture(normals).ReadTexture(base).ReadTexture(emission).ReadTexture(factors)
+            .ReadTexture(light).ReadTexture(geo).ReadTexture(irradianceId).ReadTexture(prefilterId)
+            .ReadTexture(brdfId).ReadTexture(skyId).ReadTexture(top).ReadTexture(instances)
+            .ReadTexture(nodes).ReadTexture(triangles)
+            .WriteRenderTarget(color).WriteRenderTarget(weight).WriteRenderTarget(specular)
+            .Execute([=,this](const RGExecContext &ec) {
+                Screen(Begin(NativeEncoder(*ec.cmd),"HDR lighting",{texture(ec,color),texture(ec,weight),texture(ec,specular)}),lighting,
+                    {Bind(0,frame),Bind(1,texture(ec,depth)),Bind(2,texture(ec,normals)),Bind(3,texture(ec,base)),
+                     Bind(4,texture(ec,emission)),Bind(5,texture(ec,factors)),Bind(6,texture(ec,atlas)),Bind(7,compare),
+                     Bind(12,irradiance),Bind(13,prefilter),Bind(14,brdf),Bind(15,clamp),Bind(16,texture(ec,light)),
+                     Bind(27,texture(ec,geo)),Bind(30,sky),Bind(17,indirect.top ? indirect.top : empty),
+                     Bind(18,indirect.instances ? indirect.instances : empty),Bind(19,indirect.nodes ? indirect.nodes : empty),
+                     Bind(20,indirect.triangles ? indirect.triangles : empty)});
+            });
+        auto filtered = RG_INVALID_RESOURCE;
         if (mask&2)
         {
-            screen(Begin(encoder,"SSR trace",{hits}),trace,
-                   {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(8,color)});
-            screen(Begin(encoder,"SSR horizontal",{filtered}),blur,
-                   {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(11,hits)});
+            auto hits = colorTarget("SSR hits");
+            filtered = colorTarget("SSR filtered");
+            graph.AddPass("Web.SSR.Trace").ReadTexture(constants).ReadTexture(depth).ReadTexture(normals)
+                .ReadTexture(color).WriteRenderTarget(hits).Execute([=,this](const RGExecContext &ec) {
+                    Screen(Begin(NativeEncoder(*ec.cmd),"SSR trace",{texture(ec,hits)}),trace,
+                        {Bind(0,frame),Bind(1,texture(ec,depth)),Bind(2,texture(ec,normals)),Bind(8,texture(ec,color))});
+                });
+            graph.AddPass("Web.SSR.Filter").ReadTexture(constants).ReadTexture(depth).ReadTexture(normals)
+                .ReadTexture(hits).WriteRenderTarget(filtered).Execute([=,this](const RGExecContext &ec) {
+                    Screen(Begin(NativeEncoder(*ec.cmd),"SSR horizontal",{texture(ec,filtered)}),blur,
+                        {Bind(0,frame),Bind(1,texture(ec,depth)),Bind(2,texture(ec,normals)),Bind(11,texture(ec,hits))});
+                });
         }
+        auto exposureId = storage("Exposure",2);
         if (lightingSettings.autoExposure)
         {
-            const double now=emscripten_get_now();
-            const float dt=float(std::clamp((now-previousMeterMs)*.001,0.,.25));
-            previousMeterMs=now;
-            const Vec4 params[]={lightingSettings.adaptation,{dt,0,0,0}};
-            device.GetQueue().WriteBuffer(meterParams,0,params,sizeof(params));
-            auto pass=encoder.BeginComputePass();
-            pass.SetPipeline(meter);
-            pass.SetBindGroup(0,Group(meter,{Bind(8,color),Bind(33,histogram)}));
-            pass.DispatchWorkgroups((width+15)/16,(height+15)/16);
-            pass.SetPipeline(adapt);
-            pass.SetBindGroup(0,Group(adapt,{Bind(33,histogram),Bind(34,exposure),Bind(36,meterParams)}));
-            pass.DispatchWorkgroups(1);
-            pass.End();
+            auto bins = storage("Histogram",1);
+            auto previousExposure = storage("Previous exposure",2);
+            graph.AddPass("Web.Histogram",RGPassType::Compute).ReadTexture(color).WriteStorageBuffer(bins)
+                .Execute([=,this](const RGExecContext &ec) {
+                    auto pass=NativeEncoder(*ec.cmd).BeginComputePass();
+                    pass.SetPipeline(meter);
+                    pass.SetBindGroup(0,Group(meter,{Bind(8,texture(ec,color)),Bind(33,histogram)}));
+                    pass.DispatchWorkgroups((width+15)/16,(height+15)/16);
+                    pass.End();
+                });
+            graph.AddPass("Web.Adapt",RGPassType::Compute).ReadTexture(bins).ReadTexture(previousExposure)
+                .ReadTexture(storage("Meter parameters",3))
+                .WriteStorageBuffer(exposureId).Execute([this](const RGExecContext &ec) {
+                    const double now=emscripten_get_now();
+                    const float dt=float(std::clamp((now-previousMeterMs)*.001,0.,.25));
+                    previousMeterMs=now;
+                    const Vec4 params[]={lightingSettings.adaptation,{dt,0,0,0}};
+                    Get().device.GetQueue().WriteBuffer(meterParams,0,params,sizeof(params));
+                    auto pass=NativeEncoder(*ec.cmd).BeginComputePass();
+                    pass.SetPipeline(adapt);
+                    pass.SetBindGroup(0,Group(adapt,{Bind(33,histogram),Bind(34,exposure),Bind(36,meterParams)}));
+                    pass.DispatchWorkgroups(1);
+                    pass.End();
+                });
         }
-        screen(Begin(encoder,"SSR composite and AgX",{NativeView(dev,{})}),composite,
-               {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(8,color),Bind(9,weight),Bind(10,specular),
-                Bind(11,filtered),Bind(35,exposure)});
-        auto command = encoder.Finish();
-        device.GetQueue().Submit(1,&command);
+        auto post = graph.AddPass("Web.Composite");
+        post.ReadTexture(mask&2 ? filtered : brdfId);
+        post.ReadTexture(constants).ReadTexture(depth).ReadTexture(normals).ReadTexture(color)
+            .ReadTexture(weight).ReadTexture(specular).ReadTexture(exposureId)
+            .WriteRenderTarget(output).Execute([=,this](const RGExecContext &ec) {
+                Screen(Begin(NativeEncoder(*ec.cmd),"SSR composite and AgX",{NativeView(dev,{})}),composite,
+                    {Bind(0,frame),Bind(1,texture(ec,depth)),Bind(2,texture(ec,normals)),Bind(8,texture(ec,color)),
+                     Bind(9,texture(ec,weight)),Bind(10,texture(ec,specular)),
+                     Bind(11,mask&2 ? texture(ec,filtered) : brdf),Bind(35,exposure)});
+                EM_ASM({ if (Number.isInteger(Module.galleryFrame))
+                    Module.galleryPresented = (Module.galleryPresented || 0) + 1; });
+            });
     }
+
 };
 } // namespace
 
-void SetWebEnvironment(const std::string &path,float exposure,const WebLightingSettings &settings)
+std::unique_ptr<QualityPipeline> CreateQuality(IDevice &dev)
 {
-    lightingSettings=settings;
-    environmentPath = path.starts_with("/project/ibl/") && path.ends_with(".iblcache") &&
-        path.find("..")==std::string::npos ? path : "";
-    exposureEv = exposure;
-    ++sceneRevision;
-}
-
-bool DrawQuality(IDevice &dev,ISwapchain &sc,ecs::World &world,assets::AssetPipeline &assets,
-                 assets::AssetRegistry &registry,const RenderView &view)
-{
-    static Quality quality;
-    if (!quality.enabled) return false;
-    // Include all persistent G-buffer, lighting and reflection attachments.
-    // Leave the basic renderer available on high-DPI canvases over budget.
-    if (uint64_t(sc.GetWidth())*sc.GetHeight()*72 > 384ull*1024*1024)
-    {
-        static bool reported = false;
-        if (!reported) printf("KROM basic: quality attachments would exceed 384 MiB\n");
-        reported = true;
-        quality.indirect.history = false;
-        return false;
-    }
-    quality.RefreshScene();
-    auto bounds = quality.Collect(world,assets,registry,view);
-    if (quality.draws.empty()) return false;
-    quality.Render(dev,sc,world,view,bounds);
-    EM_ASM({ if (Number.isInteger(Module.galleryFrame))
-        Module.galleryPresented = (Module.galleryPresented || 0) + 1; });
-    return true;
+    return std::make_unique<Quality>(dev);
 }
 } // namespace kromgpu

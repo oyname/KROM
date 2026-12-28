@@ -86,7 +86,7 @@ bool CompileToD3DBytecode(const assets::ShaderAsset& asset,
 // A cache miss then returns false without an error.
 bool CacheFirstCompile(const assets::ShaderAsset& asset,
                        assets::ShaderTargetProfile target,
-                       const std::vector<std::string>& defines,
+                       std::vector<std::string> defines,
                        assets::CompiledShaderArtifact& outCompiled,
                        std::string* outError,
                        bool cacheOnly = false);

@@ -83,7 +83,7 @@ struct ProjectRenderSettings
     // Dynamic diffuse GI (surface cache + radiance cascades add-ons,
     // doc/PLAN_GI.md). Editor and game read the same values.
     bool        giEnabled = false;
-    std::string giGather = "cascades";   // cascades (radiance cascades), screen_probes (final gather)
+    std::string giGather = "cascades";   // Stable provider ID, preserved even if the add-on is unavailable.
     float       giCascadeSpacing = 0.25f;   // m between the finest probes of the cascades
     uint32_t    giGatherHistory = 20u;      // frames a pixel of the final gather averages over (4..63)
     float       giStrength = 1.0f;          // 0 = probes/IBL only, 1 = GI
@@ -114,6 +114,8 @@ struct ProjectSettings
     int testBuild = 0;   // Editor configuration, Debug, RelWithDebInfo, Release
     bool assetPacks = false;
     bool gpuTextures = false;
+    bool webQuality = false;
+    int webEffects = 3;  // sun shadows, SSR, GI, far cascade
     int exportBuild = 0; // Release, RelWithDebInfo
     // Size of the canvas UI layouts are designed on, in units (not pixels).
     int uiReferenceWidth = 1920;
@@ -306,7 +308,7 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
         out.giStored = true;
     }
     if (const auto* v = object.Get("giGather"); v && v->IsString())
-        out.giGather = v->AsString() == "screen_probes" ? "screen_probes" : "cascades";
+        out.giGather = v->AsString().empty() ? "cascades" : v->AsString();
     number("giCascadeSpacing", out.giCascadeSpacing, 0.25f, 1.0f);
     count("giGatherHistory", out.giGatherHistory, 4.0, 63.0);
     number("giStrength", out.giStrength, 0.0f, 2.0f);
@@ -408,6 +410,10 @@ inline ProjectSettings ReadProjectSettings(const serialization::JsonValue& root)
         result.assetPacks = packs->AsBool();
     if (const auto* gpu = settings->Get("gpuTextures"); gpu && gpu->IsBool())
         result.gpuTextures = gpu->AsBool();
+    if (const auto* quality = settings->Get("webQuality"); quality && quality->IsBool())
+        result.webQuality = quality->AsBool();
+    result.webEffects = ProjectSettingInt(*settings, "webEffects", 3, 0, 15);
+    if (!(result.webEffects & 4)) result.webEffects &= ~8;
     result.exportBuild = ProjectSettingInt(*settings, "exportBuild", 0, 0, 1);
     result.uiReferenceWidth = ProjectSettingInt(*settings, "uiReferenceWidth", result.uiReferenceWidth, 320, 16384);
     result.uiReferenceHeight = ProjectSettingInt(*settings, "uiReferenceHeight", result.uiReferenceHeight, 200, 16384);
@@ -466,6 +472,8 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteInt("exportBuild", settings.exportBuild);
     out.WriteBool("assetPacks", settings.assetPacks);
     out.WriteBool("gpuTextures", settings.gpuTextures);
+    out.WriteBool("webQuality", settings.webQuality);
+    out.WriteInt("webEffects", settings.webEffects);
     out.WriteInt("uiReferenceWidth", settings.uiReferenceWidth);
     out.WriteInt("uiReferenceHeight", settings.uiReferenceHeight);
     out.WriteVec3("gravity", settings.gravity);

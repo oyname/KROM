@@ -336,42 +336,6 @@ uint RcReducedIndex(uint parentCascade, uint slot, uint direction)
 }
 uint RcInfo(uint c, uint slot) { return 16u + (RC_POOL_BASE[c] + slot) * 4u; }
 uint RcProbeSums(uint c, uint slot) { return RC_PROBE_SUMS + 8u * (RC_POOL_BASE[c] + slot); }
-// The dominant axis gives a stable 2D chart for any orientation. For each
-// bilinear tap, intersect its column with the local tangent plane. In P's
-// own column keep the registered cell even when the centre crosses a layer.
-int3 RcSurfaceTap(float3 P, float3 n, float size, uint bucket, uint i, out float weight)
-{
-    const uint axis = bucket / 2u;
-    const float3 a = float3(axis == 0u, axis == 1u, axis == 2u);
-    const float3 grid = P / size;
-    // First four taps are bilinear. Optional outer taps cover the rest
-    // of a 4x4 footprint while the first few cache rays arrive.
-    static const float2 taps[16] = {
-        float2(0,0), float2(1,0), float2(0,1), float2(1,1),
-        float2(-1,0), float2(-1,1), float2(2,0), float2(2,1),
-        float2(0,-1), float2(1,-1), float2(0,2), float2(1,2),
-        float2(-1,-1), float2(2,-1), float2(-1,2), float2(2,2)
-    };
-    const float3 offset = a.zxy * taps[i].x + a.yzx * taps[i].y;
-    const float3 delta = (offset - frac(grid - 0.5f)) * (1.0f - a);
-    const float3 w = 1.0f - abs(delta);
-    weight = i < 4u ? w.x * w.y * w.z : exp2(-dot(delta, delta));
-    const float3 centre = grid + delta;
-    const bool home = all(floor(centre) == floor(grid));
-    const float height = home ? 0.0f : dot(n, delta) / dot(n, a);
-    return ScCellOf((centre - a * height) * size, bucket, size);
-}
-
-// A chord on a circular surface is perpendicular to the sum of its end
-// normals. The symmetric distance therefore tolerates curvature while two
-// parallel sheets stay separated. Fade over the last half of the tolerance.
-float RcSurfaceWeight(float3 P, float3 n, float size, uint4 anchor)
-{
-    const float3 m = ScOctDecode(anchor.w);
-    const float separation = abs(dot(asfloat(anchor.xyz) - P, n + m));
-    return saturate(2.0f - separation * (8.0f / size)) * saturate(4.0f * dot(n, m) - 2.0f);
-}
-
 // A newly visible surface may have neither probes nor resolved cache cells.
 // Leave it uncovered so the filters skip it and shading can use its normal
 // environment fallback. A measured zero is still valid indirect light.
@@ -1094,12 +1058,21 @@ void main(uint3 id : SV_DispatchThreadID)
     const float3 norm = n * 127.0f + 128.0f;
     const uint old = gWork[info + 3u];
     float age = 0.0f;
+#ifdef KROM_OPT_RC_STABLE
+    bool settledPlane = false;
+#endif
     if (old != RC_NONE && rcDecay > 0.0f && coverage >= 16u)
     {
         const float4 prev = RcBytes(gLast[RC_RECEIVER + 2u * old]);
         const float4 prevN = RcBytes(gLast[RC_RECEIVER + 2u * old + 1u]);
         if (all(abs(pos - prev) < float4(8, 8, 8, 2)) && all(abs(norm - prevN.xyz) < 10.0f))
             age = min(prevN.w + 1.0f, 255.0f);
+#ifdef KROM_OPT_RC_STABLE
+        // Only extend the quarter-rate tier to nearly planar receivers.
+        // Tight local deltas reject changes before the normal age reset.
+        settledPlane = dot(n, n) >= 0.98f && all(abs(pos - prev) < float4(2, 2, 2, 1)) &&
+                       all(abs(norm - prevN.xyz) < 3.0f);
+#endif
     }
     gState[RC_RECEIVER + 2u * id.x] = RcPackBytes(pos);
     gState[RC_RECEIVER + 2u * id.x + 1u] = RcPackBytes(float4(norm, age));
@@ -1111,6 +1084,12 @@ void main(uint3 id : SV_DispatchThreadID)
     uint skip = 0u;
     if (rcDecay > 0.65f && age >= 4.0f)
         skip = rcDecay > 0.8f && age >= 12.0f && coverage >= 128u ? 3u : 1u;
+#ifdef KROM_OPT_RC_STABLE
+    // Keep the existing 8x4 rotation and both emitter and hemisphere samples
+    // in phase. New and changing receivers retain their normal budget.
+    if (settledPlane && coverage >= 96u && age >= 24.0f && rcDecay > 0.82f)
+        skip = 3u;
+#endif
     // One reduction at a time. The adaptive hemisphere and the bound of the fast
     // mode choose their own share of the texels in RC_TRACE.
     if ((rcGuideRays != 0u && rcRayDivisor >= 2u) || (rcRayCap != 0u && coverage > rcRayCap))
@@ -1745,6 +1724,13 @@ void main(uint3 id : SV_DispatchThreadID)
         bool passed = true;
         [unroll] for (uint c = 0u; c < RC_CASCADES; ++c)
         {
+#ifdef KROM_OPT_CASCADES
+            // Only the inner cascades store depth. A ray that has already
+            // ended contributes nothing to the outermost bin, so do not
+            // look up its probe or append an empty record to its list.
+            [branch] if (c == RC_CASCADES - 1u && !passed)
+                continue;
+#endif
             const bool ends = c == RC_CASCADES - 1u || m <= RcEnd(c);
             const uint s = gState[RcTableIndex(g >> c, c, l)];
             if (s != 0u && s != RC_NONE)
@@ -1831,7 +1817,15 @@ void main(uint3 id : SV_DispatchThreadID)
             const uint info = gBins[record + 3u];
             const uint kind = RcContributionKind(info, index);
             head = gBins[record + 4u + index];
+#ifdef KROM_OPT_CASCADES
+            // Only the ending cascade needs radiance. Guided rays still
+            // need the high bytes of the first two words for their weight.
+            uint3 add = 0u;
+            [branch] if (kind == 1u)
+                add = uint3(gBins[record], gBins[record + 1u], gBins[record + 2u]) & 0xFFFFFFu;
+#else
             const uint3 add = uint3(gBins[record], gBins[record + 1u], gBins[record + 2u]) & 0xFFFFFFu;
+#endif
             if (rcGuideRays != 0u)
             {
                 const float w = RcRayWeight(gBins[record], gBins[record + 1u]);
@@ -2258,12 +2252,12 @@ float4 RcCellIrradiance(float3 P, float3 n)
             extra = 1.0f - sum.a;
         }
         float w;
-        const int3 q = RcSurfaceTap(P, n, size, bucket, i, w);
+        const int3 q = ScSurfaceTap(P, n, size, bucket, i, w);
         const uint slot = RcFindCell(ScMakeKeyAt(q, level, bucket));
         if (slot == SC_NONE || gCellA[slot].w == 0u)
             continue;
         const float confidence = saturate(float(gCellA[slot].w) / 8.0f);
-        w *= extra * confidence * RcSurfaceWeight(P, n, size, gCellB[slot]);
+        w *= extra * confidence * ScSurfaceWeight(P, n, size, gCellB[slot]);
         const uint word = slot * SC_ACCUM_WORDS + SC_ACCUM_DISPLAY;
         const float3 light = asfloat(uint3(gCellAccum[word], gCellAccum[word + 1u], gCellAccum[word + 2u]));
         sum += float4(light, 1.0f) * w;
@@ -2521,9 +2515,21 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     [branch] if (sum.a < 0.1f)
     {
         sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+#ifdef RC_EDGE_ROWS
+        // Issue the four independent reads of a row together. Keep the
+        // original tap order, clamping, depth tests and exponential weights.
+        [loop] for (uint row = 0u; row < 4u; ++row)
+        [unroll] for (uint col = 0u; col < 4u; ++col)
+#else
         [loop] for (i = 0u; i < 16u; ++i)
+#endif
         {
-            const int2 q = clamp(base + int2(i & 3u, i >> 2u) - 1, int2(0, 0), last);
+#ifdef RC_EDGE_ROWS
+            const int2 offset = int2(col, row);
+#else
+            const int2 offset = int2(i & 3u, i >> 2u);
+#endif
+            const int2 q = clamp(base + offset - 1, int2(0, 0), last);
             const float4 t = tHalf.Load(int3(q, 0));
             if (t.a == 0.0f)
                 continue;

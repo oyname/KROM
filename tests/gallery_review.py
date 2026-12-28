@@ -44,6 +44,7 @@ SCRIPT = """
 const el = id=>document.getElementById(id);
 el('title').textContent=data.title;
 el('label').textContent=data.label;
+el('mode').options[0].textContent=data.candidate;
 const contexts=Array.from(document.querySelectorAll('canvas'),c=>c.getContext('2d',{willReadFrequently:true}));
 const phases=['Ruhe','Kamerafahrt','Stopp','Würfelbewegung'];
 let frame=0,playing=false,timer,serial=0;
@@ -61,7 +62,7 @@ async function show(i){
     for(let n=0;n<a.data.length;n++)if(n%4!==3)b.data[n]=4*Math.abs(a.data[n]-b.data[n]);
     contexts[1].putImageData(b,0,0);
   }
-  el('right').textContent=diff?'Differenz ×4':'Chrome · WebGPU';
+  el('right').textContent=diff?'Differenz ×4':data.candidate;
   el('counter').textContent='Bild '+String(frame).padStart(3,'0')+' / 479';
   el('slider').value=frame;
   [...el('phases').children].forEach((b,k)=>b.setAttribute('aria-current',String(k===Math.floor(frame/120))));
@@ -123,7 +124,7 @@ def generate(args):
             frames.append(pair)
     with args.output.open("x", encoding="utf-8") as out:
         out.write(PAGE)
-        header = json.dumps(dict(title=args.title, label=args.label, frames=frames))
+        header = json.dumps(dict(title=args.title, label=args.label, candidate=args.candidate, frames=frames))
         out.write(header[:-1].replace("<", "\\u003c") + ', "images":')
         json.dump(images, out)
         out.write("};" + SCRIPT)
@@ -136,4 +137,5 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--title", default="WebGallery · Sonnenschatten")
     parser.add_argument("--label", default="Windows · Vulkan")
+    parser.add_argument("--candidate", default="Chrome · WebGPU")
     generate(parser.parse_args())

@@ -545,14 +545,24 @@ float3 ScGatherHitRadiance(float3 o, float3 dir, TraceHit hit, inout uint seed, 
     const float3 hp = o + dir * hit.t;
     float3 indirect = float3(0.0f, 0.0f, 0.0f);
     uint storedDirect = 0u;
+#ifdef SC_GATHER_HIT_CACHE
+    uint hitSamples = 0u;
+#endif
     const uint slot = ScFindGather(ScMakeKey(hp, hn));
     if (slot != SC_NONE)
     {
         const uint4 cell = gGatherCellA[slot];
+#ifdef SC_GATHER_HIT_CACHE
+        hitSamples = cell.w;
+#endif
         if (cell.w > 0u)
             indirect = asfloat(cell.xyz);
         storedDirect = gGatherAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
     }
+#ifdef SC_GATHER_HIT_CACHE
+    // Only the diffuse indirect term can be supplied by a secondary cache.
+    indirect = SC_GATHER_HIT_CACHE(hp, hn, indirect, hitSamples);
+#endif
     const float3 direct = storedDirect != 0u ? ScUnpackRgb9e5(storedDirect) : float3(0.0f, 0.0f, 0.0f);
     return min(max(emission + albedo * (1.0f / SC_PI) * (direct + indirect), 0.0f), SC_MAX_RADIANCE);
 }
@@ -575,6 +585,33 @@ uint ScProbeSeed(int2 probe)
 // stays in place on the screen, so a moving camera takes the endless sequence:
 // with the cycle that error moved along with the view (0.61 -> 1.05 of 255).
 static const uint SC_PROBE_REST_CYCLE = 8u;   // a power of two
+
+#ifdef SC_PROBE_SOBOL
+// Interleave the three low bits of the two screen-probe coordinates.
+// XOR with time permutes the 64 samples within a tile without collisions.
+uint ScSpread3(uint x)
+{
+    return (x & 1u) | ((x & 2u) << 1u) | ((x & 4u) << 2u);
+}
+
+float2 ScSobolOffset(uint2 probe, uint frame)
+{
+    const uint order = ScSpread3(probe.x) | (ScSpread3(probe.y) << 1u);
+    const uint index = (frame << 6u) | (order ^ (frame & 63u));
+    const uint x = reversebits(index);
+    // Second Sobol dimension, direction numbers v[i+1] = v[i] ^ (v[i] >> 1).
+    // The five masked shifts apply the binary Pascal matrix in parallel.
+    uint y = x;
+    y ^= (y & 0x55555555u) << 1u;
+    y ^= (y & 0x33333333u) << 2u;
+    y ^= (y & 0x0f0f0f0fu) << 4u;
+    y ^= (y & 0x00ff00ffu) << 8u;
+    y ^= (y & 0x0000ffffu) << 16u;
+    const uint tile = ScPcg((probe.x >> 3u) ^ ScPcg(probe.y >> 3u));
+    const uint2 shifted = uint2(x, y) ^ uint2(tile, ScPcg(tile ^ 0x82ca1379u));
+    return float2(shifted >> 8u) * (1.0f / 16777216.0f);
+}
+#endif
 
 uint ScProbeSequenceIndex()
 {
@@ -627,10 +664,14 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // the same for all texels of a probe and new every frame (Lumen:
     // GetProbeTexelCenter, blue noise per tile; here the R2 sequence from a
     // start per probe, repeated while the camera rests: ScProbeSequenceIndex).
+#ifdef SC_PROBE_SOBOL
+    const float2 even2 = ScSobolOffset(uint2(probe), ScProbeSequenceIndex());
+#else
     uint probeSeed = ScProbeSeed(probe) ^ 0x68E31DA4u;
     const float2 start2 = float2(ScRandom(probeSeed), ScRandom(probeSeed));
     const float index = (float)ScProbeSequenceIndex();
     const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
+#endif
     const float3 dir = ScEquiAreaDirection((float2(rayCoord) + even2) / mipSize);
     // Below the probe's plane: no ray (Lumen's BRDF PDF culls these directions).
     if (dot(dir, n) <= 0.0f)
@@ -656,10 +697,27 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     else
     {
         // Only a ray that is free all the way sees the sky.
+#ifdef KROM_OPT_SKIP_SKY
+        // A nonzero residual, however small, still needs exact visibility.
+        float remaining;
+        const float3 probes = ScLocalProbeIrradiance(o + dir * min(tMax, 1e4f), dir, remaining);
+        float3 sky = 0.0f;
+        [branch] if (remaining > 0.0f)
+        {
+            sky = ScGlobalIrradiance(dir);
+            [branch] if (scRayLength > 0.0f && any(sky != 0.0f))
+            {
+                if (TraceAny(o, dir, tMax, 1e30f, scTlasNodeCount, stats))
+                    sky = 0.0f;
+            }
+        }
+        radiance = min((probes + sky * remaining) * (1.0f / SC_PI), SC_MAX_RADIANCE);
+#else
         bool seesSky = true;
         if (scRayLength > 0.0f)
             seesSky = !TraceAny(o, dir, tMax, 1e30f, scTlasNodeCount, stats);
         radiance = min(ScFarFieldIrradiance(o + dir * min(tMax, 1e4f), dir, seesSky) * (1.0f / SC_PI), SC_MAX_RADIANCE);
+#endif
     }
     // Bounded like Lumen bounds its screen probe rays (LumenScreenProbeFiltering.usf,
     // MaxRayIntensity 40 in pre-exposed units): the brightest component of the
@@ -1391,8 +1449,19 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         const float w = ((o.x != 0 && o.y != 0) ? 0.5f : 0.75f) * (1.0f - plane / tolerance) *
                         clamp((tapLength + 1.0f) / (centreLength + 1.0f), 0.25f, 4.0f) *
                         (1.0f - smoothstep(0.5f * planeLimit, planeLimit, plane));
+#ifdef SC_DIFFUSE_FILTER
+        // Filter irradiance before albedo. Limit cross-edge leakage of a
+        // bright neighbour on new surfaces while keeping flat walls smooth.
+        const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+        const float contrast = abs(dot(t.rgb - centre.rgb, luma)) /
+                               max(0.05f, dot(t.rgb + centre.rgb, luma));
+        const float diffuseWeight = w / (1.0f + 4.0f * contrast * contrast);
+        sum += t.rgb * diffuseWeight;
+        weight += diffuseWeight;
+#else
         sum += t.rgb * w;
         weight += w;
+#endif
     }
     return float4(ScGatherClampToFast(sum / weight, pixel, P, n, tolerance), centre.a);
 }

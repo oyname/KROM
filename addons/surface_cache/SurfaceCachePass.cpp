@@ -22,6 +22,7 @@
 #include <bit>
 #include <array>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 
 namespace engine::renderer::addons::surface_cache {
@@ -298,19 +299,25 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
 // Radiance cache kernels: one source file, one kernel per define
 // (SurfaceCacheGpuResources::CacheKernel order).
+#if defined(KROM_EXPERIMENT_RAY_OFFSET)
+#define KROM_SC_ORIGIN "#define KROM_EXPERIMENT_RAY_OFFSET 1\n"
+#else
+#define KROM_SC_ORIGIN ""
+#endif
 const char* const kCacheKernelHlsl[SurfaceCacheGpuResources::kCacheKernelCount] = {
     "#define SC_KERNEL_BEGIN 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_REGISTER 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define SC_KERNEL_RESOLVE 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define SC_KERNEL_RESOLVE 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_AGE 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_MATERIAL 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_PENDING 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_REGISTER 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_PENDING 1\n#define SC_RELIGHT 1\n#include \"surface_cache_update.hlsl\"\n",
-    "#define SC_KERNEL_RESOLVE 1\n#define SC_UNLIT 1\n#include \"surface_cache_update.hlsl\"\n",
+    KROM_SC_ORIGIN "#define SC_KERNEL_RESOLVE 1\n#define SC_UNLIT 1\n#include \"surface_cache_update.hlsl\"\n",
 };
+#undef KROM_SC_ORIGIN
 // Resolve for shading (package 4): [0] depth, [1] MSAA depth (sample 0).
 const char* const kApplyPsHlsl[2] = {
     "#include \"surface_cache_apply.hlsl\"\n",
@@ -388,6 +395,24 @@ ShaderHandle CompileShader(IDevice& device, assets::ShaderTargetProfile target, 
     asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     asset.entryPoint     = "main";
     asset.sourceCode     = source;
+    const auto option = [](const char* key) {
+        const char* v = std::getenv(key);
+        return v && std::strcmp(v, "1") == 0;
+    };
+    // An explicit environment value overrides the local build preference.
+    bool groupRays = option("KROM_SC_GROUP_RAYS");
+#ifdef KROM_VULKAN_GROUP_CELL_RAYS
+    if (!std::getenv("KROM_SC_GROUP_RAYS"))
+        groupRays = target == assets::ShaderTargetProfile::Vulkan_SPIRV;
+#endif
+    if (groupRays && std::strstr(source, "SC_KERNEL_TRACE"))
+        asset.sourceCode.insert(0, "#define SC_GROUP_CELL_RAYS 1\n");
+    if (option("KROM_PROBE_SOBOL") && (std::strstr(source, "SC_GATHER_RAYS") || std::strstr(source, "ddgi_screen.hlsl")))
+        asset.sourceCode.insert(0, "#define SC_PROBE_SOBOL 1\n");
+    if (option("KROM_MOVING_SHADOWS") && std::strstr(source, "SC_KERNEL_RESOLVE"))
+        asset.sourceCode.insert(0, "#define SC_MOVING_SHADOWS 1\n");
+    if (option("KROM_SEPARATE_FILTERS") && std::strstr(source, "SC_GATHER_FILTER"))
+        asset.sourceCode.insert(0, "#define SC_DIFFUSE_FILTER 1\n");
     const ShaderStageMask mask = stage == assets::ShaderStage::Vertex ? ShaderStageMask::Vertex
                                : stage == assets::ShaderStage::Compute ? ShaderStageMask::Compute
                                : ShaderStageMask::Fragment;
@@ -400,7 +425,7 @@ ShaderHandle CompileShader(IDevice& device, assets::ShaderTargetProfile target, 
     }
     if (!compiled.bytecode.empty())
         return device.CreateShaderFromBytecode(compiled.bytecode.data(), compiled.bytecode.size(), mask, debugName);
-    return device.CreateShaderFromSource(compiled.sourceText.empty() ? source : compiled.sourceText, mask,
+    return device.CreateShaderFromSource(compiled.sourceText.empty() ? asset.sourceCode : compiled.sourceText, mask,
                                          compiled.entryPoint.empty() ? "main" : compiled.entryPoint.c_str(), debugName);
 }
 
@@ -741,7 +766,12 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.levelDistance = std::max(s.levelDistance, 0.1f);
     c.rayLength = std::max(s.rayLength, 0.0f);
     if (s.apply && ExternalGatherActive(res))
-        c.probeReach = res.externalGather->ProbeReach();
+    {
+        const auto* gather = res.SelectedGather();
+        c.probeReach = gather->ProbeReach();
+        // Keep at least two thirds for the surface cache, including on low presets.
+        c.rayBudget -= std::min(c.rayBudget / 3u, gather->AuxiliaryCacheRays());
+    }
     c.maxRaysPerCell = std::max(s.maxRaysPerCell, 1u);
     c.viewportWidth = width;
     c.viewportHeight = height;
@@ -911,7 +941,7 @@ void PlanCacheUpdate(const SurfaceCacheGpuResources& res, const FrameGraphRuntim
     const auto& g = world.grid;
     const auto& scene = *world.scene;
     const auto* fc = bindings.scene.perFrameConstantsData;
-    const float smoothing = ExternalGatherActive(res) ? res.externalGather->ReuseSmoothing() : 0.f;
+    const float smoothing = ExternalGatherActive(res) ? res.SelectedGather()->ReuseSmoothing() : 0.f;
     // Wait for measured convergence. Local probes (scProbeCount in
     // surface_cache_common.hlsl) can be rebaked in place, without a new handle.
     if (!fc || !frame || !frame->view || !frame->view->currentKnown || !frame->view->historyValid ||
@@ -936,7 +966,7 @@ void PlanCacheUpdate(const SurfaceCacheGpuResources& res, const FrameGraphRuntim
     inputs.geometry = scene.gpu.uploadedGeometryVersion;
     inputs.instances = scene.gpu.uploadedVersion;
     inputs.materials = res.materials.revision;
-    inputs.reach = res.externalGather->ProbeReach();
+    inputs.reach = res.SelectedGather()->ProbeReach();
     inputs.smoothing = smoothing;
     if (bindings.material.shaderRuntime)
     {
@@ -962,7 +992,7 @@ void PlanCacheUpdate(const SurfaceCacheGpuResources& res, const FrameGraphRuntim
     inputs.shadowNormalBias = fc->shadowNormalBias;
     inputs.debug = fc->debugFlags;
     const float* eye = frame->view->current.camera;
-    const float radius = std::min(res.settings.cellSize * 0.25f, res.externalGather->ReuseRadius());
+    const float radius = std::min(res.settings.cellSize * 0.25f, res.SelectedGather()->ReuseRadius());
     world.reuse.Plan(inputs, res.frameCounter, radius > 0.f, { eye[0], eye[1], eye[2] }, radius);
 }
 
@@ -1087,7 +1117,8 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
 
 bool ExternalGatherActive(const SurfaceCacheGpuResources& res) noexcept
 {
-    return res.externalGather && res.externalGather->IsActive();
+    const auto* gather = res.SelectedGather();
+    return gather && gather->IsActive();
 }
 
 bool PrepareTraceMaterials(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
@@ -1140,12 +1171,20 @@ void RebindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, const Su
 bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                                 const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
                                 ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField,
-                                TracePurpose purpose)
+                                TracePurpose purpose, const FrameConstants* previousMirror)
 {
     ICommandList& cmd = *ec.cmd;
     const auto scene = purpose == TracePurpose::Reflections ? world.scene->gpu : world.scene->GiGpu();
     const uint32_t flags = withFarField ? BindFarField(cmd, bindings, stage) : 0u;
     SurfaceCacheConstants c = MakeCacheConstants(res, world, width, height, flags);
+    if (purpose == TracePurpose::Reflections && stage == ShaderStageMask::Compute)
+    {
+        // Reflection rays do not use final gather. Reuse its view fields.
+        c.gatherFrame = scene.instanceCount;
+        c.prevCamera[3] = previousMirror ? 1.f : 0.f;
+        if (previousMirror)
+            std::copy_n(previousMirror->viewProjMatrix, 16u, c.prevViewProj);
+    }
     c.tlasNodeCount = scene.tlasNodeCount;
     c.gatherMaxRayRadiance = MaxRayRadiance(res.settings);
     const BufferHandle cb = NextConstants(*ec.device, res, &c, sizeof(c));
@@ -1424,7 +1463,7 @@ uint64_t SurfaceCacheStructureRevision(const SurfaceCacheGpuResources& res) noex
     if (res.settings.farShadows)
         revision |= 64u;
     if (ExternalGatherActive(res))
-        revision |= 128u;
+        revision |= 128u | (res.GatherRevision() << 8u);
     return revision;
 }
 
@@ -1567,9 +1606,9 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
     {
         const std::string resolveToken = jobs.size() == 3u ? std::string(kDoneResource) : std::string(kTokenPrefix) + "2";
         if (ExternalGatherActive(*m_resources))
-            m_resources->externalGather->BuildGather(ctx, resolveToken);
+            m_resources->SelectedGather()->BuildGather(ctx, resolveToken);
         else if (m_resources->settings.finalGather)
-            BuildGatherPass(ctx, resolveToken);
+            BuildScreenProbeGather(ctx, resolveToken, m_resources);
         else
             BuildApplyPass(ctx, resolveToken);
     }
@@ -1663,7 +1702,8 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
 // The three passes that need textures of the last frame run before the render
 // pass of the graph opens, into targets of the add-on; the graph pass itself
 // writes the GI texture of the opaque pass from the result.
-void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const std::string& resolveToken) const
+void BuildScreenProbeGather(const PassBuildContext& ctx, const std::string& resolveToken,
+                            std::shared_ptr<SurfaceCacheGpuResources> res, PrepareRayCache prepare)
 {
     const uint32_t w = std::max(ctx.frame.viewportWidth, 1u);
     const uint32_t h = std::max(ctx.frame.viewportHeight, 1u);
@@ -1686,10 +1726,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
     ctx.recipe.passes.push_back(std::move(pass));
     ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheGiResource), engine::renderer::bindings::surface_cache::kIrradianceTexture });
 
-    auto res = m_resources;
     auto bindings = ctx.frame.runtimeBindings;
     ctx.callbacks.Register(std::string(kExecPrefix) + "gather",
-        [res, bindings, w, h, msaa](const rendergraph::RGExecContext& ec)
+        [res, bindings, w, h, msaa, prepare](const rendergraph::RGExecContext& ec)
         {
             if (!ec.cmd || !ec.device || !res || !res->programsReady || !bindings ||
                 !bindings->resources.perFrameCB.IsValid())
@@ -1705,7 +1744,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             if (!depth.IsValid() || !EnsureViewTargets(device, view, w, h, ProbeSpacingOf(res->settings)))
                 return;
             const uint32_t variant = msaa ? 1u : 0u;
-            const PipelineHandle raysPipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherRays * 2u + variant];
+            const auto rayCache = prepare ? prepare(ec) : ScreenProbeRayCache{};
+            const PipelineHandle raysPipeline = rayCache.Valid() ? rayCache.pipeline :
+                res->gatherPipelines[SurfaceCacheGpuResources::kGatherRays * 2u + variant];
             const PipelineHandle compositePipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherComposite * 2u + variant];
             const PipelineHandle generatePipeline = res->gatherGeneratePipelines[variant];
             const PipelineHandle placePipeline = res->gatherPlacePipelines[variant];
@@ -1789,6 +1830,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.SetShaderResource(kTileListsSlot, view.probeTileLists, ShaderStageMask::Fragment);
                 if (trace)
                 {
+                    if (rayCache.Valid())
+                        cmd.SetShaderResource(4u, rayCache.field, ShaderStageMask::Fragment);
                     const SurfaceCacheGrid& g = world.grid;
                     scene_bvh::BindSceneBvh(cmd, world.scene->GiGpu(), ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kMaterialsSlot, res->materials.buffer, ShaderStageMask::Fragment);
@@ -1804,6 +1847,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                     cmd.SetShaderResource(bufferSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 cmd.SetShaderResource(kAdaptiveSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 cmd.SetShaderResource(kTileListsSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
+                if (trace && rayCache.Valid())
+                    cmd.SetShaderResource(4u, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 if (trace)
                     for (uint32_t slot : { 0u, 1u, 2u, 3u, kMaterialsSlot, kApplyKeysSlot, kApplyCellASlot, kApplyCellBSlot, kApplyAccumSlot })
                         cmd.SetShaderResource(slot, BufferHandle::Invalid(), ShaderStageMask::Fragment);

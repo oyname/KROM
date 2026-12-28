@@ -37,10 +37,30 @@ float3 ScLocalLightIrradiance(uint j, float3 p, float3 n, out float3 L, out floa
 
 // A local light shines out of its own housing: faces turned towards the
 // receiver do not block it (the lamp mesh around a point light).
+#if defined(SC_MOVING_SHADOWS) && defined(SC_KERNEL_RESOLVE)
+// Same first accepted blocker as TraceAny. Capture its settling flag without
+// a second traversal or an iteration over the dirty boxes.
+static bool scUnsettledBlocker = false;
+bool ScBlockerVisibility(float3 origin, float3 direction, float tMin, float tMax,
+                         uint tlasNodeCount, inout TraceStats stats)
+{
+    if (tlasNodeCount == 0u) return false;
+    const float3 invDir = BvhSafeInverse(direction);
+    const float closest = tMax;
+    BVH4_TRAVERSE(BVH_QUERY_VISIBILITY,
+        scUnsettledBlocker = scUnsettledBlocker || (inst.flags & 1u) == 0u;
+        return true;)
+    return false;
+}
+#define SC_LIGHT_OCCLUDED ScBlockerVisibility
+#else
+#define SC_LIGHT_OCCLUDED TraceAny
+#endif
+
 bool ScLocalLightOccluded(float3 p, float3 L, float dist, inout TraceStats stats)
 {
     gBvhIgnoreFrontFaces = true;
-    const bool occluded = TraceAny(p, L, 0.0f, dist - 1e-3f, scTlasNodeCount, stats);
+    const bool occluded = SC_LIGHT_OCCLUDED(p, L, 0.0f, dist - 1e-3f, scTlasNodeCount, stats);
     gBvhIgnoreFrontFaces = false;
     return occluded;
 }
@@ -54,6 +74,12 @@ float3 ScLocalLightsSampled(float3 p, float3 n, inout uint seed, inout TraceStat
 {
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     const uint count = min(lightCount, 7u);
+#ifdef KROM_OPT_GI_TRACE
+    // A lone sun has no local candidates. Do not consume a random value.
+    // Keep both scans for local lights to preserve shader rounding.
+    [branch] if (count == 1u && lights[0].params.w < 0.5f)
+        return float3(0.0f, 0.0f, 0.0f);
+#endif
     float total = 0.0f;
     [loop] for (uint i = 0u; i < count; ++i)
     {
@@ -115,6 +141,36 @@ float3 ScLocalLightsAll(float3 p, float3 n, inout TraceStats stats)
     return e;
 }
 
+#if defined(KROM_OPT_SUN_BLOCKER) && defined(SC_KERNEL_RESOLVE) && !defined(SC_MOVING_SHADOWS)
+// Private to one invocation. Only remember opaque hits of this visibility
+// query, never hits from the alpha-ignoring offset checks. Instance buffers
+// and flags cannot change between these samples of the same cell.
+static uint2 scSunBlocker = uint2(0xffffffffu, 0u);
+
+bool ScSunBlocked(float3 origin, float3 direction, inout TraceStats stats)
+{
+    if (scTlasNodeCount == 0u)
+        return false;
+    const float tMin = 0.0f;
+    const float closest = 1e30f;
+    [branch] if (scSunBlocker.x != 0xffffffffu)
+    {
+        const BvhInstance candidate = gInstances[scSunBlocker.x];
+        float t, u, v;
+        if (BvhRayTriangle(gBlasTriangles[scSunBlocker.y],
+                           BvhRowsPoint(candidate.worldToObject, origin),
+                           BvhRowsDirection(candidate.worldToObject, direction),
+                           tMin, closest, gBvhIgnoreFrontFaces, t, u, v))
+            return true;
+    }
+    const float3 invDir = BvhSafeInverse(direction);
+    BVH4_TRAVERSE(BVH_QUERY_VISIBILITY,
+        if (alphaMode == BVH_ALPHA_OPAQUE) scSunBlocker = uint2(instanceIndex, first + i);
+        return true;)
+    return false;
+}
+#endif
+
 // The directional lights, each with an occlusion ray.
 float3 ScSunIrradiance(float3 p, float3 n, inout TraceStats stats)
 {
@@ -128,10 +184,15 @@ float3 ScSunIrradiance(float3 p, float3 n, inout TraceStats stats)
         const float NoL = dot(n, L);
         if (NoL <= 0.0f)
             continue;
-        if (!TraceAny(p, L, 0.0f, 1e30f, scTlasNodeCount, stats))
+#if defined(KROM_OPT_SUN_BLOCKER) && defined(SC_KERNEL_RESOLVE) && !defined(SC_MOVING_SHADOWS)
+        if (!ScSunBlocked(p, L, stats))
+#else
+        if (!SC_LIGHT_OCCLUDED(p, L, 0.0f, 1e30f, scTlasNodeCount, stats))
+#endif
             e += lights[i].colorIntensity.rgb * (lights[i].colorIntensity.w * NoL);
     }
     return e;
 }
 
+#undef SC_LIGHT_OCCLUDED
 #endif // KROM_SURFACE_CACHE_LIGHTING_HLSL

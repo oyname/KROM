@@ -115,7 +115,8 @@ def inspect(path, role):
 
 
 def prepare(project, root, report, encoder=None, cache=None, web=False):
-    encoder = Path(encoder or os.environ.get("KROM_TEXTURE_ENCODER") or ROOT/"out/desktop/bin/krom_texture_encoder.exe").resolve()
+    default = "out/desktop/bin/krom_texture_encoder.exe" if os.name == "nt" else "out/linux/bin/krom_texture_encoder"
+    encoder = Path(encoder or os.environ.get("KROM_TEXTURE_ENCODER") or ROOT/default).resolve()
     if not encoder.is_file():
         raise ValueError("Build krom_texture_encoder or pass --texture-encoder <path>")
     cache = Path(cache or os.environ.get("KROM_TEXTURE_CACHE") or Path(os.environ.get("LOCALAPPDATA",tempfile.gettempdir()))/"KROM"/"texture-cache")

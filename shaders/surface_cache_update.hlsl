@@ -236,47 +236,7 @@ ScKey ScPartitionKey(int3 q, uint level, uint bucket, float3 side)
     return ScMakeKeyAt(q, tagLevel, bucket);
 }
 
-// Visible cells normally take priority. Once they fill the budget a hit
-// can keep a cell alive indefinitely without ever updating its lighting.
-// Reserve at most 1/128 of the cell rays for progress, not extra rays.
-// Spare capacity still goes to hits, up to their usual quarter rate.
-uint2 ScRaySplit(uint budget, uint visible, uint hits, uint perCell)
-{
-    const uint demand = hits * max(perCell / 4u, 1u);
-    const uint reserve = min(demand, budget / 128u);
-    const uint screen = min(visible * perCell, budget - reserve);
-    return uint2(screen, min(budget - screen, demand));
-}
-
-// A single sample also triggers a full resolve (including direct lighting).
-// Pack partial hit allocations into whole cells and rotate the window.
-// A pending cell may recur only every other frame, so advance after both
-// parities have had a turn. List positions can change between frames.
-uint ScRayListIndex(uint ray, uint frame, uint visible, uint hits, uint perCell, uint2 split)
-{
-    [branch] if (ray < split.x)
-    {
-        // With spare capacity preserve the original assignment. Under
-        // pressure, rotate a gap in the visible list as well. Limit it
-        // to one eighth and never exceed the per-cell sample cap. The
-        // skipped cells keep their history until their next turn.
-        [branch] if (hits != 0u && split.x < visible * perCell && split.x > visible)
-        {
-            const uint needed = (split.x + perCell - 1u) / perCell;
-            const uint width = max(needed, visible - visible / 8u);
-            const uint start = (frame * (visible - width)) % visible;
-            const uint index = start + ray % width;
-            return index < visible ? index : index - visible;
-        }
-        return (ray + frame * split.x) % visible;
-    }
-    const uint localRay = ray - split.x;
-    const uint perHit = max(perCell / 4u, 1u);
-    if (split.y == hits * perHit)
-        return visible + (localRay + frame * split.y) % hits;
-    const uint width = (split.y + perHit - 1u) / perHit;
-    return visible + ((frame / 2u) * width + localRay / perHit) % hits;
-}
+#include "surface_cache_rays.hlsl"
 
 // The active list is read-only during trace/resolve. Only use its unused
 // tail when all 8192 four-word records fit above the last active index.
@@ -718,12 +678,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         gCounters[SC_COUNTER_RAYS] = onScreenRays + hitRays;
     if (dtid.x >= onScreenRays + hitRays)
         return;
-    // Transpose complete allocations so adjacent lanes trace from the same
-    // cell. Keep the original logical ray for the seed and the rotating
-    // window. A partial allocation has no rectangular layout.
-    uint ray = dtid.x;
-    if (ray < onScreenRays && onScreenRays == onScreen * raysPerCell)
-        ray = (ray % raysPerCell) * onScreen + ray / raysPerCell;
+    const uint ray = ScDispatchRay(dtid.x, onScreenRays, onScreen, fromHits, raysPerCell);
     const uint listIndex = ScRayListIndex(ray, scFrame, onScreen, fromHits, raysPerCell, split);
     const uint slot = gActiveList[listIndex];
     const uint4 cell = gCellB[slot];
@@ -731,8 +686,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const float3 n = ScOctDecode(cell.w);
     uint seed = ScPcg(ray ^ ScPcg(scFrame * 0x9E3779B9u + slot));
     const float3 dir = ScCosineDirection(n, seed);
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+    const float3 o = KromOffsetRayOrigin(origin, n);
+#else
     const float dist = length(origin - cameraPositionWS.xyz);
     const float3 o = origin + n * (2e-3f + 2e-4f * dist);
+#endif
     const float tMax = scRayLength > 0.0f ? scRayLength : 1e30f;
 
     // A single closest-hit query also answers sky visibility. Keep the
@@ -760,7 +719,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
         if (dot(hn, dir) > 0.0f)
             hn = -hn;
         const float3 hp = o + dir * hit.t;
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+        const float3 hpo = KromOffsetRayOrigin(hp, hn);
+#else
         const float3 hpo = hp + hn * (2e-3f + 2e-4f * length(hp - cameraPositionWS.xyz));
+#endif
         // Next bounce from the cache (last frame's value). Rays of cells on
         // screen: a surface without a cell gets one (start value: the far
         // field) and, like every hit cell not active this frame, goes to the
@@ -981,7 +944,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const uint bucket = ScNormalBucket(n);
     const uint level = ScLevelOfCell(slot, p, bucket);
     const float size = ScCellSizeOfLevel(level);
+#ifdef KROM_EXPERIMENT_RAY_OFFSET
+    const float lift = KromRayLift(p, n);
+#else
     const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz);
+#endif
 
     uint walls = 0u;
     uint blockedDirections = 0u;
@@ -1120,6 +1087,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
                               dot(n, -lights[0].positionWS.xyz) <= 0.0f;
         const uint points = ScDirectPointCount(ScProbeDistance(p - cameraPositionWS.xyz), scProbeReach,
                                                 cell.w, samples, max(sumAbove, sumBelow));
+#ifdef KROM_OPT_REUSE_DIRECT
+        bool haveAnchor = false;
+        float3 anchorLight = 0.0f;
+#endif
         [loop] for (uint k = 0u; k < (darkSide ? 0u : points); ++k)
         {
             const float index = (float)((scFrame * points + k) & 65535u);
@@ -1140,22 +1111,58 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 blockedDirections |= 1u << ScQuadrant(way, bucket);
             }
             gBvhIgnoreAlpha = false;
-            sum += ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
+#ifdef KROM_OPT_REUSE_DIRECT
+            // Only blocked offsets snap to the exact same anchor. Keep the
+            // visibility tests, quadrant updates and order of additions intact.
+            [branch] if (blocked && haveAnchor)
+            {
+                sum += anchorLight;
+                continue;
+            }
+#endif
+            const float3 contribution = ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
+#ifdef KROM_OPT_REUSE_DIRECT
+            if (blocked)
+            {
+                anchorLight = contribution;
+                haveAnchor = true;
+            }
+#endif
+            sum += contribution;
         }
         const float3 now = sum * (1.0f / (float)points);
         const uint stored = gAccum[a + SC_ACCUM_DIRECT];
         // A hard lighting change clears confidence even for cells skipped by
         // this frame's allocation. Their first regular update replaces stale RGB.
+        float historyWeight = (float)points / (float)(SC_DIRECT_FRAMES * SC_DIRECT_POINTS);
+#ifdef SC_MOVING_SHADOWS
+        // Keep some history even on a moving shadow. The BVH's resting flag
+        // also covers newly inserted objects and the settling period.
+        if (scUnsettledBlocker) historyWeight = max(historyWeight, 0.35f);
+#endif
         const float3 direct = cell.w != 0u && stored != 0u
-            ? lerp(ScUnpackRgb9e5(stored), now, (float)points / (float)(SC_DIRECT_FRAMES * SC_DIRECT_POINTS)) : now;
+            ? lerp(ScUnpackRgb9e5(stored), now, historyWeight) : now;
         // Never 0: that means "not known yet" (exponent 1 with no mantissa is black).
-        gAccum[a + SC_ACCUM_DIRECT] = max(ScPackRgb9e5(min(direct, SC_MAX_DIRECT)), 1u << 27u);
+        const uint nextDirect = max(ScPackRgb9e5(min(direct, SC_MAX_DIRECT)), 1u << 27u);
+#ifdef KROM_OPT_SURFACE_CACHE
+        // Compare the stored representation, including the known-black sentinel.
+        [branch] if (nextDirect != stored)
+#endif
+            gAccum[a + SC_ACCUM_DIRECT] = nextDirect;
     }
 
 #endif
     if ((scFlags & SC_FLAG_FINAL_GATHER) != 0u)
         walls = ScOcclusionHistory(cellB.w, blockedDirections);
+#ifdef KROM_OPT_SURFACE_CACHE
+    // Resolve owns one slot per thread. The position never changes here.
+    // Preserve all normal bits and only store a changed occlusion history.
+    const uint nextPacked = (cellB.w & SC_NORMAL_MASK) | walls;
+    [branch] if (nextPacked != cellB.w)
+        gCellB[slot].w = nextPacked;
+#else
     gCellB[slot] = uint4(cellB.xyz, (cellB.w & SC_NORMAL_MASK) | walls);
+#endif
     const float lumNew = dot(e, luma);
     const float change = abs(lumNew - lumOld) / max(max(lumOld, lumNew), 1e-3f);
     uint previous;

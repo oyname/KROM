@@ -6,6 +6,8 @@
 #include "renderer/ShaderBindingModel.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
+#include <string_view>
 #include <utility>
 
 namespace engine::renderer::addons::scene_bvh {
@@ -265,7 +267,12 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world, bool stati
     g.opacity = m_alpha.Texture();
     if (scene.GeometryVersion() != g.uploadedGeometryVersion)
     {
-        const auto& nodes = scene.WideTlasNodes();
+        using Policy = collision::SceneBvh::WideUpdate;
+        static const Policy policy = [] {
+            const char* value = std::getenv("KROM_EXPERIMENT_BVH4_REFIT");
+            return value && std::string_view(value) == "1" ? Policy::AllowRefit : Policy::Rebuild;
+        }();
+        const auto& nodes = scene.WideTlasNodes(policy);
         if (!upload(g.tlasNodes, g.tlasCapacity, nodes, "SceneBvh_TlasNodes"))
             return false;
         g.uploadedGeometryVersion = scene.GeometryVersion();
