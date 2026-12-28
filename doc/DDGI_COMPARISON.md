@@ -43,3 +43,24 @@ Die obigen Messwerte stammen aus der ersten DDGI-Version. In der gespeicherten E
 Vulkan, GTX 1660 SUPER, isolierter Editor, 1244 × 759, MSAA 2×, lokale Schatten 2048, Sonne 1024. Kamera bei (−5,92602, 1,23777, −16,2198), Pitch −0,750026°, Yaw −518,872°. Sechs Aufnahmen in Ruhe, danach 20 Kameraschritte um je 0,015 entlang X mit einer Aufnahme nach jedem vierten Schritt und acht Bilder nach dem Stopp. Kein fester Zeitschritt. Im Wandbereich ab Pixel (540, 220) mit 640 × 200 Pixeln wurde je Spaltenpaar der absolute Unterschied im Rotkanal über alle Zeilen gemittelt. Das Maximum sank im letzten Standbild von 8,87 auf 0,315 Stufen und nach dem Stopp von 8,71 auf 0,58. Die mittlere absolute RGB-Änderung zwischen aufeinanderfolgenden Aufnahmen nach dem Stopp sank von 0,0946 auf 0,0578 Stufen.
 
 Die Medianwerte aus jeweils drei Messfenstern von drei Sekunden über den MCP-Bildzähler lagen vor der Korrektur bei 130,0 und im Wiederholungslauf bei 125,0 Bildern/s. Mit der Interpolation waren es 118,8 Bilder/s. Dies sind Editorwerte für Room 2. Die Vorgabe gleichbleibender Leistung ist hier nicht erfüllt. DDGI bleibt experimentell und standardmäßig ausgeschaltet. DirectX 11, bewegte Objekte, Reflexionen und ein erneuter Level-3-Vergleich mit diesem Filter stehen aus.
+
+## Test mit leuchtendem Würfel
+
+Mit dem optionalen Schalter `KROM_DDGI_FORWARD_GRID=1` verwendet DDGI ein weiter in Blickrichtung liegendes Gitter. Die Position der einzelnen Proben bleibt in Weltkoordinaten fest. Der horizontale Abstand beträgt 1,25 Welteinheiten, der vertikale weiterhin 1. Die sechs Richtungswerte werden für die Anzeige mit bis zu vier Nachbarn entlang der jeweiligen Ebene geglättet. Die Distanzwerte schätzen die Sichtbarkeit zwischen den Proben. Der Filter speist seine Ergebnisse nicht in die Strahlberechnung zurück. Die Begrenzung einzelner heller Treffer ist weniger streng. Die Anzahl der Primärstrahlen pro Gitter bleibt bei 65.536.
+
+Zum Testen in einem Build mit DDGI aus dem Integrationsverzeichnis starten und als GI-Verfahren DDGI wählen.
+
+```sh
+KROM_DDGI_FORWARD_GRID=1 ./out/linux/bin/krom_editor_vulkan
+```
+
+Der Schalter ist standardmäßig aus. Der Editor meldet bei Aktivierung `DDGI: experimental forward grid enabled`.
+
+In der lokalen Testkopie von Room 2 stand „wuerfel Kopie“ bei (−5,71, 1,32, −18,91) mit dpad_rot.mat und Emissionsstärke 100. Das unterscheidet diese Szene von der früheren Aufnahme mit rotem Material. Die zweite Kamera stand bei (4,15572, 2,12615, −14,6295), Pitch −5°, Yaw −242,122°. Vulkan, GTX 1660 SUPER, 1244 × 759, MSAA 2×, Schatten 1024 und 2048. Sechs Aufnahmen in Ruhe, 20 horizontale Kameraschritte um je 0,015 mit einer Aufnahme nach jedem vierten Schritt und acht Bilder nach dem Stopp. Die Zeitabstände sind nicht exakt synchronisiert. Die Messfläche auf der weißen Wand beginnt bei (545, 300) und ist 198 × 112 Pixel groß.
+
+| DDGI | Mittlere absolute RGB-Änderung nach Stopp, 8 Bit | Editorbilder/s, Median dreier 3-s-Fenster |
+|---|---:|---:|
+| Bisheriges Gitter | 5,22 | 116,1 |
+| Testgitter | 0,12 | 116,4 |
+
+Der FPS-Abstand liegt innerhalb der Messstreuung. Diese Messung gilt nur für die Editoransicht. Die beiden Varianten verteilen das Licht sichtbar unterschiedlich. Ein breiter heller Übergang bleibt bestehen. Die Kontrolle ohne Emission diente nur zur Eingrenzung des Problems. Das Material blieb im Projekt unverändert. Die Freigabe steht aus, insbesondere für DirectX 11, bewegte Objekte, Reflexionen, Drehungen und die Ränder des Gitters. Die Skripte für Spieler und Würfel waren im isolierten Editorlauf nicht aktiv.

@@ -16,7 +16,24 @@ SC_DEFINE_FIND(FindCell, keys)
 
 static const int3 Dim = int3(16, 8, 16);
 static const float3 Offset = float3(0.39f, 0.53f, 0.41f);
+#ifdef DDGI_FORWARD_GRID
+// Keep the lattice world-aligned. Only the set of resident cells follows
+// the view, so overlapping cells retain their keys when the camera turns.
+static const float MaxDistance = 2.5f;
+static const float PeakFactor = 8.0f;
+static const float3 Spacing = float3(1.25f, 1.0f, 1.25f);
+float3 GridCentre()
+{
+    const float3 forward = normalize(cameraForwardWS.xyz);
+    return cameraPositionWS.xyz + forward * (5.25f / max(ScProbeDistance(forward / Spacing), 1e-5f));
+}
+int3 GridMin() { return int3(round((GridCentre() - Offset) / Spacing - 0.5f * float3(Dim - 1))); }
+#else
+static const float MaxDistance = 2.0f;
+static const float PeakFactor = 3.0f;
+static const float3 Spacing = float3(1.0f, 1.0f, 1.0f);
 int3 GridMin() { return int3(floor(cameraPositionWS.xyz - Offset)) - Dim / 2; }
+#endif
 uint Address(int3 cell)
 {
     const uint3 p = uint3(cell) & uint3(Dim - 1);
@@ -34,7 +51,7 @@ float4 ProbeRay(float3 o, float3 d)
     TraceStats stats = TraceStatsZero();
     TraceHit hit;
     float3 light;
-    float distance = 2.0f; // maximum separation of a receiver and its eight neighbours
+    float distance = MaxDistance; // maximum separation of a receiver and its eight neighbours
     const float limit = scRayLength > 0.0f ? scRayLength : 1e30f;
     if (TraceClosest(o, d, 0.001f, limit, scTlasNodeCount, hit, stats))
     {
@@ -83,7 +100,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     const float r = sqrt(saturate(1.0f - y*y));
     const float3 d = float3(cos(angle) * r, y, sin(angle) * r);
     directions[lane] = d;
-    samples[lane] = ProbeRay(float3(cell) + Offset, d);
+    samples[lane] = ProbeRay(float3(cell) * Spacing + Offset, d);
     GroupMemoryBarrierWithGroupSync();
     if (lane >= 6u) return;
 
@@ -120,11 +137,32 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (age > 8u)
         {
             const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
-            const float limit = 0.05f + 3.0f * dot(prior, luma);
+            const float limit = 0.05f + PeakFactor * dot(prior, luma);
             irradiance *= min(1.0f, limit / max(dot(irradiance, luma), 1e-6f));
         }
         irradiance = lerp(prior, irradiance, alpha);
+#ifdef DDGI_FORWARD_GRID
+        // Smooth the display estimate in the lobe tangent plane. Opposing
+        // distance moments attenuate neighbours near likely occluders.
+        // Never feed this spatial average back into the ray estimate.
+        float4 neighbours = float4(irradiance, 1.0f);
+        [loop] for (uint j = 0u; j < 4u; ++j)
+        {
+            const uint dim = ((lane >> 1u) + 1u + (j >> 1u)) % 3u;
+            const uint dir = 2u * dim + (j & 1u);
+            int3 other = cell;
+            other[dim] += (j & 1u) ? -1 : 1;
+            const uint slot = Address(other);
+            if (any(asint(field[slot].xyz) != other)) continue;
+            const float a = f16tof32(field[base + 1u + dir].w);
+            const float b = f16tof32(field[slot + 1u + (dir ^ 1u)].w);
+            const float weight = 0.38f * smoothstep(0.7f, 1.0f, min(a,b) / Spacing[dim]);
+            neighbours += weight * float4(asfloat(field[slot + 1u + lane].xyz), 1.0f);
+        }
+        filtered = lerp(asfloat(field[display].xyz), neighbours.rgb / neighbours.a, max(alpha, 0.125f));
+#else
         filtered = lerp(asfloat(field[display].xyz), irradiance, max(alpha, 0.125f));
+#endif
         depth = lerp(oldDepth, depth, max(alpha, 0.025f));
     }
 #endif
@@ -226,10 +264,17 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
     n = dot(n,n) > 1e-14f ? normalize(n) : eye;
     if (dot(n,eye) < 0.0f) n = -n;
     const float3 biased = world + 0.25f*n + 0.025f*eye;
-    const int3 corner = int3(floor(biased - Offset));
-    const float3 f = frac(biased - Offset);
+    const int3 corner = int3(floor((biased - Offset) / Spacing));
+    const float3 f = frac((biased - Offset) / Spacing);
     float4 sum = 0.0f;
+#ifdef DDGI_FORWARD_GRID
+    // Allow half a cell for rounding the grid centre. All eight corners
+    // are resident up to seven horizontal or three vertical cell widths.
+    const float3 gridDelta = abs(biased - GridCentre()) / Spacing;
+    const float fade = smoothstep(5.8f, 7.0f, max(max(gridDelta.x, gridDelta.z), gridDelta.y * (7.0f/3.0f)));
+#else
     const float fade = ScCacheWeight(ScProbeDistance(world - cameraPositionWS.xyz), scProbeReach);
+#endif
     [branch] if (fade < 1.0f)
     {
         [loop] for (uint i = 0; i < 8u; ++i)
@@ -238,11 +283,11 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
             const int3 cell = corner + side;
             const uint base = Address(cell);
             if (any(asint(field[base].xyz) != cell)) continue;
-            const float3 toPoint = biased - (float3(cell) + Offset);
+            const float3 toPoint = biased - (float3(cell) * Spacing + Offset);
             const float dist = length(toPoint);
             const float3 weights = lerp(1.0f - f, f, float3(side));
             float w = weights.x * weights.y * weights.z;
-            w *= smoothstep(0.0f, 0.24f, dot(float3(cell) + Offset - world, n));
+            w *= smoothstep(0.0f, 0.24f, dot(float3(cell) * Spacing + Offset - world, n));
             w *= lerp(0.12f, 1.0f, Visibility(base, toPoint, dist));
             sum += float4(ReadIrradiance(base,n), 1.0f) * w;
         }

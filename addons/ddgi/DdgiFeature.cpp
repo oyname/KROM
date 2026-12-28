@@ -8,6 +8,9 @@
 #include "renderer/StandardFrameResources.hpp"
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <string>
+#include <string_view>
 
 namespace engine::renderer::addons::ddgi {
 namespace {
@@ -67,15 +70,20 @@ struct State
         using Stage = assets::ShaderStage;
         vs = sc::CompileSurfaceCacheShader(*device, Stage::Vertex, sc::kFullscreenVsHlsl, "ddgi.vs");
         if (!vs.IsValid()) return false;
+        const char* setting = std::getenv("KROM_DDGI_FORWARD_GRID");
+        const bool forwardGrid = setting && std::string_view(setting) == "1";
+        const std::string prefix = forwardGrid ? "#define DDGI_FORWARD_GRID 1\n" : "";
+        if (forwardGrid) Debug::Log("DDGI: experimental forward grid enabled");
         for (unsigned i = 0; i < 2; ++i)
         {
             const char* compute = i ? "ddgi_update.cs" : "ddgi_init.cs";
             const char* fragment = i ? "ddgi_ms.ps" : "ddgi.ps";
-            cs[i] = sc::CompileSurfaceCacheShader(*device, Stage::Compute,
-                i ? "#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n"
-                  : "#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", compute);
-            ps[i] = sc::CompileSurfaceCacheShader(*device, Stage::Fragment,
-                i ? "#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n" : "#include \"ddgi.hlsl\"\n", fragment);
+            const auto traceSource = prefix + "#define DDGI_TRACE 1\n" +
+                (i ? "#define DDGI_HISTORY 1\n" : "") + "#include \"ddgi.hlsl\"\n";
+            const auto outputSource = prefix + (i ? "#define SC_APPLY_MSAA 1\n" : "") +
+                "#include \"ddgi.hlsl\"\n";
+            cs[i] = sc::CompileSurfaceCacheShader(*device, Stage::Compute, traceSource.c_str(), compute);
+            ps[i] = sc::CompileSurfaceCacheShader(*device, Stage::Fragment, outputSource.c_str(), fragment);
             if (!cs[i].IsValid() || !ps[i].IsValid()) return false;
             trace[i] = sc::CreateSurfaceCacheCompute(*device, cs[i], compute);
             output[i] = sc::CreateSurfaceCacheFullscreen(*device, vs, ps[i], fragment, Format::RGBA32_FLOAT);
