@@ -101,5 +101,14 @@ bool LookAt(engine::ecs::World* world, LPENTITY entity, LPENTITY targetEntity, c
                                        float range,
                                        float innerDeg,
                                        float outerDeg);
+[[nodiscard]] LPENTITY CreateAreaLight(engine::ecs::World* world,
+                                       const char* name,
+                                       const engine::math::Vec3& position,
+                                       const engine::math::Vec3& eulerDeg,
+                                       const engine::math::Vec3& color,
+                                       float intensity,
+                                       float range,
+                                       float width,
+                                       float height);
 
 } // namespace Krom::internal

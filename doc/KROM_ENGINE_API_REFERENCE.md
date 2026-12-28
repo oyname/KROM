@@ -616,7 +616,7 @@ struct CameraComponent
 ### `LightComponent` (`engine`, lighting AddOn)
 
 ```cpp
-enum class LightType : uint8_t { Directional, Point, Spot };
+enum class LightType : uint8_t { Directional, Point, Spot, Area };
 
 struct LightComponent
 {
@@ -628,8 +628,38 @@ struct LightComponent
     bool       castShadows = false;
     uint32_t   layerMask   = 0xFFFFFFFFu;
     ShadowSettings shadowSettings;
+    float areaWidth = 1.f, areaHeight = 1.f;
+    AreaBeam areaBeam = AreaBeam::Rectangle;
+    float doorAngleDeg = 88.f, doorLength = 0.2f;
+    float areaShadowScale = 0.1f;
+    float areaFeather = 0.18f;
 };
 ```
+
+`Krom::CreateAreaLight(name, position, eulerDeg, color, intensity, range, width, height)`
+creates a one-sided rectangle facing local −Z. Width and height are in metres,
+independent of transform scale. Rotate the entity to aim the panel. Intensity
+controls radiance, so increasing its area increases the light it emits. Range
+fades from the panel centre. Direct illumination works with GI off.
+
+The renderer integrates the rectangle over the visible hemisphere. The
+specular lobe uses an analytic LTC approximation based on
+[Heitz et al.](https://eheitzresearch.wordpress.com/415-2/).
+The panel has no visible mesh. Emissive materials remain independent.
+The editor and CreateAreaLight enable shadows on creation. Forward+ ray
+shadows sample a fraction of the visible rectangle. The inspector's Shadow
+Softness (`areaShadowScale`) scales both sampling axes. Set 1 for the physical
+panel size or 0 for a single point. The default 0.1 sharpens shadows from small
+objects without changing direct illumination or GI. This is an artistic
+approximation. Map mode uses a cube map from the
+centre, also used as fallback while ray tracing is unavailable. Web quality
+uses a single visibility ray to the visible centre.
+
+Rectangle limits illumination to the panel footprint with adjustable edge
+softness. Open emits into the forward hemisphere. Doors clips the emitting
+rectangle against four blades. Longer blades and smaller angles narrow the
+spread. The controls follow the [Unreal Rect Light convention](https://dev.epicgames.com/documentation/en-us/unreal-engine/rectangular-area-lights-in-unreal-engine)
+with lengths in metres and the fully open stop at 88 degrees.
 
 ---
 

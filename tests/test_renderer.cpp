@@ -4935,6 +4935,39 @@ static void TestSceneExtractionWithRenderWorldContext(test::TestContext& ctx)
     CHECK_EQ(ctx, renderWorld.TotalProxyCount(), 1u);
 }
 
+static void TestAreaLightExtraction(test::TestContext& ctx)
+{
+    using namespace engine::addons::lighting;
+    RegisterRendererTestComponents();
+    auto registry = CreateRendererTestRegistry();
+    ecs::World world(registry);
+    const auto id = world.CreateEntity();
+    WorldTransformComponent wt{};
+    wt.rotation = math::Quat::FromEulerDeg(0.f, 0.f, 90.f);
+    wt.matrix = math::Mat4::TRS({1.f, 2.f, 3.f}, wt.rotation, {2.f, 3.f, 4.f});
+    world.Add<WorldTransformComponent>(id, wt);
+    LightComponent light{};
+    light.type = LightType::Area;
+    light.areaWidth = 4.f;
+    light.areaHeight = 1.f;
+    light.shadowSettings.method = ShadowMethod::Ray;
+    using namespace engine::addons::shadow;
+    CHECK(ctx, ChooseShadowTechnique(light, true) == ShadowTechnique::None);
+    light.castShadows = light.shadowSettings.enabled = true;
+    CHECK(ctx, ChooseShadowTechnique(light, true) == ShadowTechnique::RayTraced);
+    CHECK(ctx, ChooseShadowTechnique(light, false) == ShadowTechnique::ShadowMapCube);
+    world.Add<LightComponent>(id, light);
+    RenderWorld rw;
+    ExtractLights(world, rw.GetExtractionView());
+    const auto* data = rw.GetFrameDataView().GetFrameData<LightingFrameData>();
+    CHECK(ctx, data && data->lights.size() == 1u);
+    if (!data || data->lights.empty()) return;
+    const auto& rect = data->lights.front();
+    CHECK(ctx, rect.type == ExtractedLightType::Area && rect.castShadows && rect.packedBeam == 0.18f);
+    CHECK(ctx, (rect.areaHalfX - math::Vec3(0.f, 2.f, 0.f)).Length() < 0.0001f);
+    CHECK(ctx, (rect.areaHalfY - math::Vec3(-0.5f, 0.f, 0.f)).Length() < 0.0001f);
+}
+
 static void TestLightExtractionIsolatesPreviewLightRig(test::TestContext& ctx)
 {
     RegisterRendererTestComponents();
@@ -11886,6 +11919,7 @@ int RunRendererTests()
         .Add("DrawList instancing skips unsafe draws", TestDrawListInstancingSkipsMaterialSkinningAndBackToFront)
         .Add("Feature scene extraction",  TestFeatureDrivenSceneExtraction)
         .Add("Scene extraction with render-world context", TestSceneExtractionWithRenderWorldContext)
+        .Add("Area light extraction preserves roll and dimensions", TestAreaLightExtraction)
         .Add("Light extraction isolates preview light rig", TestLightExtractionIsolatesPreviewLightRig)
         .Add("Frame extraction passes job system", TestFrameExtractionStagePassesJobSystemToSceneExtractionContext)
         .Add("Mesh extraction with job system", TestMeshExtractionUsesJobSystemWhenAvailable)

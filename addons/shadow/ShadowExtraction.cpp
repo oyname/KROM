@@ -534,7 +534,7 @@ void BuildFrustumCorners(const math::Mat4& viewProj,
                                                         const WorldTransformComponent& worldTransform,
                                                         const collision::Sphere& receiverSphere) noexcept
 {
-    if (request.lightType == LightType::Point)
+    if (request.lightType == LightType::Point || request.lightType == LightType::Area)
     {
         const math::Vec3 lightPosition = worldTransform.matrix.TransformPoint(math::Vec3(0.f, 0.f, 0.f));
         const float shadowRange = std::max(request.settings.maxDistance, 0.1f);
@@ -908,6 +908,12 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
                                lightComponent->type != LightType::Directional;
         rayRequested = rayRequested || request.rayRequested;
         request.settings = lightComponent->shadowSettings;
+        if (request.lightType == LightType::Area)
+        {
+            request.settings.lightSize = std::max({lightComponent->areaWidth, lightComponent->areaHeight, 0.01f});
+            if (request.technique == ShadowTechnique::RayTraced)
+                request.settings.lightSize *= std::clamp(lightComponent->areaShadowScale, 0.f, 1.f);
+        }
         if (config.quality)
         {
             request.settings.resolution = request.lightType == LightType::Directional

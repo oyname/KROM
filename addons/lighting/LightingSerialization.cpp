@@ -42,6 +42,17 @@ void WriteLightingFields(serialization::JsonWriter& w, const LightComponent& c)
     w.WriteFloat("range", c.range);
     w.WriteFloat("spotInnerDeg", c.spotInnerDeg);
     w.WriteFloat("spotOuterDeg", c.spotOuterDeg);
+    if (c.type == LightType::Area || c.areaWidth != 1.f || c.areaHeight != 1.f || c.areaBeam != AreaBeam::Rectangle ||
+        c.areaShadowScale != 0.1f || c.areaFeather != 0.18f || c.doorAngleDeg != 88.f || c.doorLength != 0.2f)
+    {
+        w.WriteFloat("areaWidth", c.areaWidth);
+        w.WriteFloat("areaHeight", c.areaHeight);
+        w.WriteUint("areaBeam", static_cast<uint32_t>(c.areaBeam));
+        w.WriteFloat("doorAngleDeg", c.doorAngleDeg);
+        w.WriteFloat("doorLength", c.doorLength);
+        w.WriteFloat("areaShadowScale", c.areaShadowScale);
+        w.WriteFloat("areaFeather", c.areaFeather);
+    }
     w.WriteBool("castShadows", c.castShadows);
     w.WriteUint("layerMask", c.layerMask);
     w.WriteBool("shadowEnabled", c.shadowSettings.enabled);
@@ -90,6 +101,13 @@ LightComponent ReadLightingFields(const serialization::JsonValue& v)
         lc.shadowSettings.contactPriority = static_cast<uint8_t>(std::min(cp->AsUint(), 3u));
     if (const auto* sm = v.Get("shadowMethod"); sm && sm->IsNumber())
         lc.shadowSettings.method = static_cast<ShadowMethod>(std::min<uint32_t>(sm->AsUint(), kShadowMethodMax));
+    if (const auto* w = v.Get("areaWidth")) lc.areaWidth = std::clamp(w->AsFloat(), 0.01f, 100000.f);
+    if (const auto* h = v.Get("areaHeight")) lc.areaHeight = std::clamp(h->AsFloat(), 0.01f, 100000.f);
+    if (const auto* b = v.Get("areaBeam")) lc.areaBeam = static_cast<AreaBeam>(std::min(b->AsUint(), 2u));
+    if (const auto* a = v.Get("doorAngleDeg")) lc.doorAngleDeg = std::clamp(a->AsFloat(), 0.f, 88.f);
+    if (const auto* d = v.Get("doorLength")) lc.doorLength = std::clamp(d->AsFloat(), 0.f, 16.f);
+    if (const auto* f = v.Get("areaShadowScale")) lc.areaShadowScale = std::clamp(f->AsFloat(), 0.f, 1.f);
+    if (const auto* f = v.Get("areaFeather")) lc.areaFeather = std::clamp(f->AsFloat(), 0.f, 1.f);
     SanitizeShadowSettings(lc);
     return lc;
 }

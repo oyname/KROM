@@ -9,6 +9,7 @@
 #define KROM_SURFACE_CACHE_LIGHTING_HLSL
 
 #include "light_attenuation.hlsl"
+#include "area_ltc.hlsl"
 
 float ScCalcAttenuation(float dist, float range)
 {
@@ -24,6 +25,13 @@ float3 ScLocalLightIrradiance(uint j, float3 p, float3 n, out float3 L, out floa
     L = toL / max(dist, 1e-6f);
     if (dist < 1e-4f)
         return float3(0.0f, 0.0f, 0.0f);
+    if (lights[j].params.w > 2.5f)
+    {
+        KromRect rect = KromAreaRect(toL, lights[j].directionWS, lights[j].params.xyz, lights[j].positionWS.w);
+        dist = length(rect.c);
+        L = rect.c / max(dist, 1e-6f);
+        return lights[j].colorIntensity.rgb * (lights[j].colorIntensity.w * 3.14159265f * KromAreaDiffuse(rect, n));
+    }
     const float NoL = dot(n, L);
     float atten = ScCalcAttenuation(dist, lights[j].params.z);
     if (lights[j].params.w > 1.5f)

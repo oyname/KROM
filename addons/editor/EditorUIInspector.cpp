@@ -2138,13 +2138,14 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
     const std::string directionalLabel = ICON_LC_SUN "  " + std::string(Translate("light.directional"));
     const std::string pointLabel = ICON_LC_LIGHTBULB "  " + std::string(Translate("light.point"));
     const std::string spotLabel = ICON_LC_FLASHLIGHT "  Spot";
-    const char* lightTypes[] = { directionalLabel.c_str(), pointLabel.c_str(), spotLabel.c_str() };
-    const char* lightTypeTips[] = { Translate("light.directional"), Translate("light.point"), "Spot" };
-    if (value_ui::Segmented(TranslateLabel("field.type", "Type").c_str(), &type, lightTypes, 3, lightTypeTips))
+    const std::string areaLabel = ICON_LC_SQUARE "  " + std::string(Translate("light.area"));
+    const char* lightTypes[] = { directionalLabel.c_str(), pointLabel.c_str(), spotLabel.c_str(), areaLabel.c_str() };
+    const char* lightTypeTips[] = { Translate("light.directional"), Translate("light.point"), "Spot", Translate("light.area") };
+    if (value_ui::Segmented(TranslateLabel("field.type", "Type").c_str(), &type, lightTypes, 4, lightTypeTips))
     {
         EditComponents<LightComponent>(ctx, "history.light_type", entity, [&] {
             const LightType previousType = light->type;
-            light->type = static_cast<LightType>(std::clamp(type, 0, 2));
+            light->type = static_cast<LightType>(std::clamp(type, 0, 3));
             if (light->type != previousType)
             {
                 if (light->type == LightType::Directional)
@@ -2154,6 +2155,14 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
                     light->shadowSettings.enabled = true;
                     light->shadowSettings.resolution = 2048u;
                     light->shadowSettings.maxDistance = 100.f;
+                }
+                else if (light->type == LightType::Area)
+                {
+                    if (previousType == LightType::Directional)
+                        light->range = 12.f;
+                    light->castShadows = light->shadowSettings.enabled = true;
+                    light->shadowSettings.method = ShadowMethod::Ray;
+                    light->shadowSettings.maxDistance = light->range;
                 }
                 else if (light->type == LightType::Spot)
                 {
@@ -2177,7 +2186,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
         });
     }
     // Aim the light like the editor camera: an action for the whole light, full width.
-    if (light->type == LightType::Directional || light->type == LightType::Spot)
+    if (light->type != LightType::Point)
         DrawAlignToEditorViewButton(ctx, entity, "##light_align_view", "light.align_to_view_tip");
 
     const LightComponent beforeColor = *light;
@@ -2229,6 +2238,49 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
             BeginPendingComponentEdit<LightComponent>(ctx, outerKey, "history.outer_angle", entity, &beforeOuter);
         if (ImGui::IsItemDeactivatedAfterEdit())
             CommitPendingComponentEdit(ctx, outerKey);
+    }
+
+    if (light->type == LightType::Area)
+    {
+        const auto dimension = [&](const char* label, float& value) {
+            const LightComponent before = *light;
+            const std::string key = MakeEditHistoryKey(entity, label);
+            if (value_ui::DragFloat(Translate(label), &value, 0.01f, 0.01f, 100000.f))
+                BeginPendingComponentEdit<LightComponent>(ctx, key, "history.light_area", entity, &before);
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                CommitPendingComponentEdit(ctx, key);
+        };
+        dimension("light.area_width", light->areaWidth);
+        value_ui::RowHint(Translate("light.area_tip"), ICON_LC_INFO);
+        dimension("light.area_height", light->areaHeight);
+        const char* shapes[] = { Translate("light.area_free"), Translate("light.area_rect"), Translate("light.area_doors") };
+        int shape = static_cast<int>(light->areaBeam);
+        if (value_ui::Segmented(Translate("light.area_beam"), &shape, shapes, 3))
+            EditComponents<LightComponent>(ctx, "history.light_area", entity, [&] { light->areaBeam = static_cast<AreaBeam>(shape); });
+        value_ui::RowHint(Translate("light.area_beam_tip"), ICON_LC_INFO);
+        if (light->areaBeam == AreaBeam::Doors)
+        {
+            const auto door = [&](const char* label, float& value, float maximum, const char* format) {
+                const LightComponent before = *light;
+                const auto key = MakeEditHistoryKey(entity, label);
+                if (value_ui::SliderFloat(Translate(label), &value, 0.f, maximum, format))
+                    BeginPendingComponentEdit<LightComponent>(ctx, key, "history.light_area", entity, &before);
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    CommitPendingComponentEdit(ctx, key);
+            };
+            door("light.door_angle", light->doorAngleDeg, 88.f, "%.1f°");
+            value_ui::RowHint(Translate("light.door_tip"), ICON_LC_INFO);
+            door("light.door_length", light->doorLength, 16.f, "%.3f m");
+        }
+        if (light->areaBeam == AreaBeam::Rectangle)
+        {
+            const LightComponent before = *light;
+            const auto key = MakeEditHistoryKey(entity, "light.area_feather");
+            if (value_ui::SliderFloat(Translate("light.area_feather"), &light->areaFeather, 0.f, 1.f, "%.2f"))
+                BeginPendingComponentEdit<LightComponent>(ctx, key, "history.light_area", entity, &before);
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                CommitPendingComponentEdit(ctx, key);
+        }
     }
 
     bool shadows = light->castShadows || light->shadowSettings.enabled;
@@ -2341,6 +2393,16 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
                 CommitPendingComponentEdit(ctx, methodKey);
             }
             ImGui::SetItemTooltip("%s", Translate("light.shadow_method_tip"));
+            if (light->type == LightType::Area && light->shadowSettings.method == ShadowMethod::Ray)
+            {
+                const LightComponent beforeScale = *light;
+                const auto scaleKey = MakeEditHistoryKey(entity, "light.areaShadowScale");
+                if (value_ui::SliderFloat(Translate("light.area_shadow_scale"), &light->areaShadowScale, 0.f, 1.f, "%.2f"))
+                    BeginPendingComponentEdit<LightComponent>(ctx, scaleKey, "history.area_shadow_scale", entity, &beforeScale);
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    CommitPendingComponentEdit(ctx, scaleKey);
+                ImGui::SetItemTooltip("%s", Translate("light.area_shadow_scale_tip"));
+            }
         }
 
         // Rarely needed: defaults work for most scenes (as in Unreal, where bias
@@ -2378,7 +2440,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
             // PCSS softens by it, ray-traced shadows aim their rays at it.
             const bool raySoft = light->type != LightType::Directional &&
                                  light->shadowSettings.method == ShadowMethod::Ray;
-            if (raySoft || ctx.projectSettings.rendering.shadowFilter == static_cast<uint8_t>(ShadowFilter::PCSS))
+            if (light->type != LightType::Area && (raySoft || ctx.projectSettings.rendering.shadowFilter == static_cast<uint8_t>(ShadowFilter::PCSS)))
             {
                 const LightComponent beforeLightSize = *light;
                 const std::string lightSizeKey = MakeEditHistoryKey(entity, "light.shadowLightSize");

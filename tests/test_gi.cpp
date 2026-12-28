@@ -939,6 +939,13 @@ void TestCacheLightChanges(test::TestContext& ctx)
     const auto spot = Lights::Capture(&f);
     f.lights[0].spotOuter += 0.01f;
     CHECK(ctx, Change::Compare(spot, Lights::Capture(&f)).mode == Change::Gradual);
+    f.lights[0].type = Lights::Type::Area;
+    f.lights[0].packedBeam = float((201u << 14u) | 200u);
+    const auto doors = Lights::Capture(&f);
+    f.lights[0].packedBeam = float((202u << 14u) | 201u);
+    CHECK(ctx, Change::Compare(doors, Lights::Capture(&f)).mode == Change::Gradual);
+    f.lights[0].packedBeam = 0.1f;
+    CHECK(ctx, Change::Compare(doors, Lights::Capture(&f)).mode == Change::Abrupt);
     f.lights.resize(engine::addons::lighting::kMaxLightsPerFrame);
     for (auto& light : f.lights)
         light.intensity = 0.f;

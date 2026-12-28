@@ -570,6 +570,14 @@ int main()
               SameRotation(tr->localRotation, Quat::FromEulerDeg(-70.f, 10.f, 0.f)),
               "CreateSpotLight: position and rotation");
     }
+    const LPENTITY panel = Krom::CreateAreaLight("Panel", {0.f, 3.f, 0.f}, {-90.f, 0.f, 0.f},
+                                                  {1.f, 0.5f, 0.f}, 8.f, 5.f, 2.f, 0.25f);
+    {
+        const auto* light = Krom::GetComponent<engine::LightComponent>(panel);
+        check(light && light->type == engine::LightType::Area && light->castShadows &&
+              Near(light->areaWidth, 2.f) && Near(light->areaHeight, 0.25f) && Near(light->range, 5.f),
+              "CreateAreaLight: rectangle, range and shadow defaults");
+    }
     check(Krom::GetMainCamera() == mainCam, "lights do not change the main camera");
 
     // --- Frames ------------------------------------------------------------------------------

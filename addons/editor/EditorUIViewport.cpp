@@ -1943,6 +1943,20 @@ void DrawLightGizmos(EditorFrameContext& ctx)
 
     switch (light->type)
     {
+    case LightType::Area:
+    {
+        const auto x = rot.Rotate({light->areaWidth * 0.5f, 0.f, 0.f});
+        const auto y = rot.Rotate({0.f, light->areaHeight * 0.5f, 0.f});
+        dd.Line(pos - x - y, pos + x - y, col);
+        dd.Line(pos + x - y, pos + x + y, col);
+        dd.Line(pos + x + y, pos - x + y, col);
+        dd.Line(pos - x + y, pos - x - y, col);
+        const auto end = pos + forward * std::min(light->range, 1.f);
+        dd.Line(pos, end, col);
+        dd.Line(end, end + rot.Rotate({0.07f, 0.f, 0.15f}), col);
+        dd.Line(end, end + rot.Rotate({-0.07f, 0.f, 0.15f}), col);
+        break;
+    }
     case LightType::Spot:
     {
         const float outerR = light->range * std::tan(light->spotOuterDeg * math::DEG_TO_RAD);
@@ -3052,7 +3066,7 @@ static constexpr float kEditorIconRadiusPx = 11.f;
 
 enum class EditorIconKind : uint8_t
 {
-    DirectionalLight, PointLight, SpotLight, Particles, AudioSource, AudioListener, Camera,
+    DirectionalLight, PointLight, SpotLight, AreaLight, Particles, AudioSource, AudioListener, Camera,
 };
 
 struct EditorIcon
@@ -3089,6 +3103,7 @@ static std::vector<EditorIcon> CollectEditorIcons(EditorFrameContext& ctx)
         if (const auto* light = std::as_const(ctx.world).Get<LightComponent>(id))
         {
             icon.kind = light->type == LightType::Directional ? EditorIconKind::DirectionalLight
+                      : light->type == LightType::Area        ? EditorIconKind::AreaLight
                       : light->type == LightType::Spot        ? EditorIconKind::SpotLight
                                                               : EditorIconKind::PointLight;
             icon.tint = IconTintFromColor(light->color);
@@ -3204,6 +3219,7 @@ static void DrawIconGlyph(ImDrawList* dl, const ImVec2& c, float r, EditorIconKi
     {
     case EditorIconKind::DirectionalLight: glyph = ICON_LC_SUN; break;
     case EditorIconKind::PointLight:       glyph = ICON_LC_LIGHTBULB; break;
+    case EditorIconKind::AreaLight:        glyph = ICON_LC_SQUARE; break;
     case EditorIconKind::SpotLight:        glyph = ICON_LC_FLASHLIGHT; break;
     case EditorIconKind::Particles:        glyph = ICON_LC_SPARKLES; break;
     case EditorIconKind::AudioSource:      glyph = ICON_LC_VOLUME_2; break;

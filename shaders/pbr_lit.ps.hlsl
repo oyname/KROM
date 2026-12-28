@@ -317,6 +317,7 @@ float ApplySpecularAARelief(float3 shadingNormalWS, float3 geometryNormalWS, flo
 }
 
 #include "light_attenuation.hlsl"
+#include "area_ltc.hlsl"
 
 float CalcAttenuation(float dist, float range)
 {
@@ -819,6 +820,12 @@ LocalProbeIBL localProbes;
     for (uint i = 0; i < lightCount; ++i)
     {
         const float type = lights[i].params.w;
+        KromRect rect = (KromRect)0;
+        [branch] if (type > 2.5f)
+        {
+            rect = KromAreaRect(lights[i].positionWS.xyz - IN.positionWS, lights[i].directionWS, lights[i].params.xyz, lights[i].positionWS.w);
+            if (rect.window <= 0.0f) continue;
+        }
         float3 L         = float3(0.0f, 1.0f, 0.0f);
         float  atten     = 1.0f;
         float  shadowVisibility = 1.0f;
@@ -833,7 +840,7 @@ LocalProbeIBL localProbes;
             float  dist = length(toL);
             L    = (dist > 1e-5f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
             atten = CalcAttenuation(dist, lights[i].params.z);
-            if (type > 1.5f)
+            if (type > 1.5f && type < 2.5f)
                 atten *= CalcSpotAttenuation(L, SafeNormalize(lights[i].directionWS.xyz),
                                              lights[i].params.x, lights[i].params.y);
         }
@@ -841,7 +848,7 @@ LocalProbeIBL localProbes;
         // Preserve the shadow debug views even where the BRDF contributes zero.
         const float NoL_i = max(dot(N, L), 0.0f);
         const bool coatFacesLight = coatStrength > 0.0f && dot(coatN, L) > 0.0f;
-        if ((atten <= 0.0f || (NoL_i <= 0.0f && !coatFacesLight)) &&
+        if (type < 2.5f && (atten <= 0.0f || (NoL_i <= 0.0f && !coatFacesLight)) &&
             !(debugFlags & (DBG_VIEW_SHADOW | DBG_VIEW_SHADOW_CASCADE)))
         {
             if (i == 0u)
@@ -854,7 +861,7 @@ LocalProbeIBL localProbes;
         // Without an entry (seen from beyond its shadow distance) the sun has no
         // cascades, only the far shadow.
         float sunShadowFade = 1.0f;
-        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowLightCount > 0u && type < 2.5f)
+        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowLightCount > 0u)
         {
             // Each branch below only picks the shadow view; the filter runs once
             // afterwards. fxc inlines every call, so one call site per filter keeps
@@ -1020,6 +1027,18 @@ LocalProbeIBL localProbes;
         if (!(debugFlags & DBG_DISABLE_SHADOWS))
             shadowVisibility *= KromContactVisibility(contacts, i);
     #endif
+        [branch] if (type > 2.5f)
+        {
+            float3 radiance = lights[i].colorIntensity.rgb * lights[i].colorIntensity.w * shadowVisibility;
+            float areaDiffuse = KromAreaDiffuse(rect, N);
+            if (i == 0u) { firstNoL = areaDiffuse; firstShadowVisibility = shadowVisibility; }
+            float3 base = radiance * (1.0f - coatFv);
+            totalDirectDiffuse += base * kD_a * albedoValue * areaDiffuse;
+            totalDirectSpecular += base * energyCompensation * KromAreaSpecular(rect, N, V, roughness, F0, F90);
+            if (coatStrength > 0.0f)
+                totalDirectSpecular += radiance * coatStrength * KromAreaSpecular(rect, coatN, V, coatRoughness, 0.04f.xxx, 1.0f);
+            continue;
+        }
         atten *= shadowVisibility;
 
         float3 lightColor = lights[i].colorIntensity.rgb * lights[i].colorIntensity.w * atten;

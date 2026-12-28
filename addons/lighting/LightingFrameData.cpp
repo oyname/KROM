@@ -51,6 +51,20 @@ void PackLightData(const ExtractedLight& src, GpuLightData& dst) noexcept
 
     dst.params[0] = isSpot ? src.spotInner : 1.f;
     dst.params[1] = isSpot ? src.spotOuter : 1.f;
+    // LTC rectangle: reuse the cone and direction fields, keeping the 64-byte ABI.
+    if (src.type == ExtractedLightType::Area)
+    {
+        dst.positionWS[3] = src.packedBeam;
+        dst.directionWS[0] = src.areaHalfX.x;
+        dst.directionWS[1] = src.areaHalfX.y;
+        dst.directionWS[2] = src.areaHalfX.z;
+        dst.directionWS[3] = src.areaHalfY.z;
+        dst.params[0] = src.areaHalfY.x;
+        dst.params[1] = src.areaHalfY.y;
+        dst.params[2] = src.range;
+        dst.params[3] = 3.f;
+        return;
+    }
     dst.params[2] = src.range;
     dst.params[3] = isDirectional ? 0.f : (isSpot ? 2.f : 1.f);
 }

@@ -16,6 +16,7 @@ enum class ExtractedLightType : uint8_t
     Directional = 0,
     Point = 1,
     Spot = 2,
+    Area = 3,
 };
 
 struct ExtractedLight
@@ -33,6 +34,8 @@ struct ExtractedLight
     bool contactShadows = false; // castShadows and ShadowSettings::contactShadows
     uint8_t contactPriority = 0u;
     float shadowMaxDistance = 0.f; // ShadowSettings::maxDistance (0 without shadows)
+    math::Vec3 areaHalfX{}, areaHalfY{};
+    float packedBeam = -1.f; // negative for unrestricted emission
     float shadowStrength = 0.f;    // ShadowSettings::strength (0 without shadows)
 };
 

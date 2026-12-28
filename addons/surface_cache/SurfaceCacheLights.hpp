@@ -67,6 +67,19 @@ struct CacheLightChange
     enum Mode : uint32_t { None, Gradual, Abrupt, Unlit };
     Mode mode = None;
 
+    // Compare physical quantities, not bit patterns. A one-step adjustment
+    // of either door control must keep the temporal history.
+    static float BeamDeltaSquared(float a, float b)
+    {
+        if (a == b) return 0.f;
+        if ((a < 0.f) != (b < 0.f) || (a > 1.f) != (b > 1.f)) return 1.f;
+        if (a <= 1.f) return (a-b)*(a-b);
+        const int x = static_cast<int>(a), y = static_cast<int>(b);
+        const float angle = float((x >> 14) - (y >> 14)) * 0.00174532925f;
+        const float length = float((x & 16383) - (y & 16383)) * 0.001f;
+        return angle*angle + length*length;
+    }
+
     static CacheLightChange Compare(const CacheLights& before, const CacheLights& now)
     {
         using Type = CacheLights::Type;
@@ -86,7 +99,10 @@ struct CacheLightChange
                 const bool local = a.type != Type::Directional;
                 const bool spot = a.type == Type::Spot;
                 const float move = local ? delta2(a.positionWorld, b->positionWorld) : 0.f;
-                const float turn = a.type == Type::Point ? 0.f : delta2(a.directionWorld, b->directionWorld);
+                const float shape = a.type == Type::Area
+                    ? delta2(a.areaHalfX, b->areaHalfX) + delta2(a.areaHalfY, b->areaHalfY)
+                    + BeamDeltaSquared(a.packedBeam, b->packedBeam) : 0.f;
+                const float turn = a.type == Type::Point ? 0.f : delta2(a.directionWorld, b->directionWorld) + shape;
                 const float tint = delta2(a.color, b->color);
                 const float range = local ? std::abs(a.range - b->range) : 0.f;
                 const float cone = spot ? std::max(std::abs(a.spotInner - b->spotInner), std::abs(a.spotOuter - b->spotOuter)) : 0.f;

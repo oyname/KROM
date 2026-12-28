@@ -22,6 +22,7 @@ namespace {
     {
     case ExtractedLightType::Directional: return 0u;
     case ExtractedLightType::Spot:        return 1u;
+    case ExtractedLightType::Area:
     case ExtractedLightType::Point:       return 2u;
     default:                              return 3u;
     }
@@ -44,6 +45,42 @@ namespace {
     return keyA < keyB;
 }
 
+ExtractedLight ExtractLight(EntityID id, const WorldTransformComponent& wt, const LightComponent& lc)
+{
+    ExtractedLight light{};
+    light.entity = id;
+    switch (lc.type)
+    {
+    case LightType::Directional: light.type = ExtractedLightType::Directional; break;
+    case LightType::Point:       light.type = ExtractedLightType::Point; break;
+    case LightType::Area:        light.type = ExtractedLightType::Area; break;
+    case LightType::Spot:        light.type = ExtractedLightType::Spot; break;
+    }
+
+    light.positionWorld = wt.matrix.TransformPoint(math::Vec3(0.f, 0.f, 0.f));
+    light.directionWorld = wt.matrix.TransformDirection(math::Vec3(0.f, 0.f, -1.f)).Normalized();
+    light.color = lc.color;
+    light.intensity = lc.intensity;
+    light.range = lc.range;
+    light.spotInner = std::cos(lc.spotInnerDeg * math::DEG_TO_RAD);
+    light.spotOuter = std::cos(lc.spotOuterDeg * math::DEG_TO_RAD);
+    if (lc.type == LightType::Area)
+    {
+        // Use the same quaternion chain as the editor gizmo. A non-uniformly
+        // scaled parent can shear the matrix, even for an unscaled child.
+        light.packedBeam = PackAreaBeam(lc);
+        light.directionWorld = wt.rotation.Rotate(math::Vec3::Forward());
+        light.areaHalfX = wt.rotation.Rotate({0.5f * std::max(lc.areaWidth, 0.01f), 0.f, 0.f});
+        light.areaHalfY = wt.rotation.Rotate({0.f, 0.5f * std::max(lc.areaHeight, 0.01f), 0.f});
+    }
+    light.castShadows = lc.castShadows && lc.shadowSettings.enabled;
+    light.contactShadows = light.castShadows && lc.shadowSettings.contactShadows;
+    light.contactPriority = lc.shadowSettings.contactPriority;
+    light.shadowMaxDistance = light.castShadows ? lc.shadowSettings.maxDistance : 0.f;
+    light.shadowStrength = light.castShadows ? lc.shadowSettings.strength : 0.f;
+    return light;
+}
+
 } // namespace
 
 void ExtractLights(const ecs::World& world, renderer::RenderExtractionView extraction)
@@ -64,28 +101,7 @@ void ExtractLights(const ecs::World& world, renderer::RenderExtractionView extra
             if (!IsEntityActive(world, id))
                 return;
 
-            ExtractedLight light{};
-            light.entity = id;
-            switch (lc.type)
-            {
-            case LightType::Directional: light.type = ExtractedLightType::Directional; break;
-            case LightType::Point:       light.type = ExtractedLightType::Point; break;
-            case LightType::Spot:        light.type = ExtractedLightType::Spot; break;
-            }
-
-            light.positionWorld = wt.matrix.TransformPoint(math::Vec3(0.f, 0.f, 0.f));
-            light.directionWorld = wt.matrix.TransformDirection(math::Vec3(0.f, 0.f, -1.f)).Normalized();
-            light.color = lc.color;
-            light.intensity = lc.intensity;
-            light.range = lc.range;
-            light.spotInner = std::cos(lc.spotInnerDeg * math::DEG_TO_RAD);
-            light.spotOuter = std::cos(lc.spotOuterDeg * math::DEG_TO_RAD);
-            light.castShadows = lc.castShadows && lc.shadowSettings.enabled;
-            light.contactShadows = light.castShadows && lc.shadowSettings.contactShadows;
-            light.contactPriority = lc.shadowSettings.contactPriority;
-            light.shadowMaxDistance = light.castShadows ? lc.shadowSettings.maxDistance : 0.f;
-            light.shadowStrength = light.castShadows ? lc.shadowSettings.strength : 0.f;
-            lighting.lights.push_back(light);
+            lighting.lights.push_back(ExtractLight(id, wt, lc));
         });
 
     lighting.extractedCount = static_cast<uint32_t>(lighting.lights.size());
@@ -125,28 +141,7 @@ void ExtractLights(const renderer::SceneExtractionContext& context)
                 (lc.layerMask & lightLayerExcludeMask) != 0u)
                 return;
 
-            ExtractedLight light{};
-            light.entity = id;
-            switch (lc.type)
-            {
-            case LightType::Directional: light.type = ExtractedLightType::Directional; break;
-            case LightType::Point:       light.type = ExtractedLightType::Point; break;
-            case LightType::Spot:        light.type = ExtractedLightType::Spot; break;
-            }
-
-            light.positionWorld = wt.matrix.TransformPoint(math::Vec3(0.f, 0.f, 0.f));
-            light.directionWorld = wt.matrix.TransformDirection(math::Vec3(0.f, 0.f, -1.f)).Normalized();
-            light.color = lc.color;
-            light.intensity = lc.intensity;
-            light.range = lc.range;
-            light.spotInner = std::cos(lc.spotInnerDeg * math::DEG_TO_RAD);
-            light.spotOuter = std::cos(lc.spotOuterDeg * math::DEG_TO_RAD);
-            light.castShadows = lc.castShadows && lc.shadowSettings.enabled;
-            light.contactShadows = light.castShadows && lc.shadowSettings.contactShadows;
-            light.contactPriority = lc.shadowSettings.contactPriority;
-            light.shadowMaxDistance = light.castShadows ? lc.shadowSettings.maxDistance : 0.f;
-            light.shadowStrength = light.castShadows ? lc.shadowSettings.strength : 0.f;
-            lighting.lights.push_back(light);
+            lighting.lights.push_back(ExtractLight(id, wt, lc));
         });
 
     lighting.extractedCount = static_cast<uint32_t>(lighting.lights.size());

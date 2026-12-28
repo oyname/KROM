@@ -343,6 +343,7 @@ float ApplySpecularAARelief(float3 shadingNormalWS, float3 geometryNormalWS, flo
 }
 
 #include "light_attenuation.hlsl"
+#include "area_ltc.hlsl"
 
 float CalcAttenuation(float dist, float range)
 {
@@ -755,15 +756,28 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
             // the depth of distant pixels is coarse, so the offset grows. Never
             // more than a quarter of the way to the light (a light close to
             // the surface would otherwise end up behind the origin).
-            const float3 n = dot(geomN, toLight) < 0.0f ? -geomN : geomN;
+            // A panel may straddle the tangent plane. Its centre crossing the
+            // horizon must not flip the origin through the receiver.
+            const float3 n = type < 2.5f && dot(geomN, toLight) < 0.0f ? -geomN : geomN;
             const float offset = min(0.01f + 0.001f * length(cameraPositionWS.xyz - positionWS),
                                      0.25f * lightDistance);
             const float3 origin = positionWS + n * offset;
             // Direction and length from the moved origin, so the ray still
             // ends at the light.
-            const float3 originToCentre = light.positionWS.xyz - origin;
+            KromRect emitter = (KromRect)0;
+            if (type > 2.5f)
+                emitter = KromAreaRect(toLight, light.directionWS, light.params.xyz, light.positionWS.w);
+            const float3 originToCentre = type > 2.5f ? emitter.c - n * offset : light.positionWS.xyz - origin;
             const float centreDistance = length(originToCentre);
             const float lightRadius = 0.5f * max(shadowLight.params.y, 0.0f);
+            // params.y is the effective long edge for the denoiser. Recover
+            // the artist's fraction from the unclipped panel, even with doors.
+            float panelSampleScale = 1.0f;
+            if (type > 2.5f)
+            {
+                float halfEdge = max(length(light.directionWS.xyz), length(float3(light.params.xy, light.directionWS.w)));
+                panelSampleScale = saturate(lightRadius / max(halfEdge, 1e-6f));
+            }
             const float3 axis = originToCentre / max(centreDistance, 1e-4f);
             const float3 side = normalize(cross(abs(axis.y) < 0.9f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f), axis));
             const float3 upward = cross(axis, side);
@@ -774,7 +788,7 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
             const uint rayCount = clamp((uint)(raysWanted + 0.5f), 1u, 8u);
             // A light larger than the near limit below is a ball of that size:
             // its own lamp mesh must not shadow.
-            const float lightMargin = max(0.1f, lightRadius);
+            const float lightMargin = type > 2.5f ? 0.005f : max(0.1f, lightRadius);
             float blocked = 0.0f;
             float penumbra = 0.0f;
             // The penumbra widens with the distance of the occluder: the one
@@ -794,7 +808,28 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
                 float s, c;
                 sincos(float(rayIndex) * 2.39996323f + rayNoise.x * 6.28318531f, s, c);
                 const float r = sqrt((float(rayIndex) + rayNoise.y) / float(rayCount)) * lightRadius;
-                const float3 originToLight = originToCentre + (side * c + upward * s) * r;
+                float3 originToLight = originToCentre + (side * c + upward * s) * r;
+                if (type > 2.5f)
+                {
+                    // Stratify on the actual rotated rectangle, not a camera-facing disk.
+                    float2 uv = frac(rayNoise + float(rayIndex) * float2(0.75487766f, 0.56984029f)) * 2.0f - 1.0f;
+                    // Contract around the visible part's midpoint. At zero
+                    // every ray is identical, without changing LTC radiance.
+                    uv *= panelSampleScale;
+                    // Restrict the sample to the part above the receiver plane.
+                    // Clip the first coordinate against the highest possible
+                    // second coordinate, then clip the second for this slice.
+                    float2 slope = float2(dot(n, emitter.x), dot(n, emitter.y));
+                    float2 reach = abs(slope);
+                    float height = dot(n, emitter.c);
+                    if (height + reach.x + reach.y <= 0.0f) continue;
+                    float lowX = clamp(-(height + reach.y) / max(reach.x, 1e-8f), -1.0f, 1.0f);
+                    float u = lerp(lowX, 1.0f, 0.5f + 0.5f * uv.x);
+                    float lowY = clamp(-(height + reach.x * u) / max(reach.y, 1e-8f), -1.0f, 1.0f);
+                    float v = lerp(lowY, 1.0f, 0.5f + 0.5f * uv.y);
+                    originToLight = originToCentre + emitter.x * (slope.x < 0.0f ? -u : u)
+                                                  + emitter.y * (slope.y < 0.0f ? -v : v);
+                }
                 const float rayLength = length(originToLight);
                 const float tMax = rayLength - min(lightMargin, 0.5f * rayLength);
                 float hitDistance = 0.0f;
@@ -1014,6 +1049,12 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
         uint lightIndex = forwardPlusLightIndices[tileHeader.x + localLightIndex];
         const GpuLightData light = forwardPlusLights[lightIndex];
         const float type = light.params.w;
+        KromRect rect = (KromRect)0;
+        [branch] if (type > 2.5f)
+        {
+            rect = KromAreaRect(light.positionWS.xyz - IN.positionWS, light.directionWS, light.params.xyz, light.positionWS.w);
+            if (rect.window <= 0.0f) continue;
+        }
         float3 L = float3(0.0f, 1.0f, 0.0f);
         float atten = 1.0f;
         float shadowVisibility = 1.0f;
@@ -1028,7 +1069,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
             float dist = length(toL);
             L = (dist > 1e-5f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
             atten = CalcAttenuation(dist, light.params.z);
-            if (type > 1.5f)
+            if (type > 1.5f && type < 2.5f)
                 atten *= CalcSpotAttenuation(L, SafeNormalize(light.directionWS.xyz), light.params.x, light.params.y);
         }
 
@@ -1038,7 +1079,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
         // Gradients are taken once before the loop, so the divergent branch is safe.
         const float NoL_i = max(dot(N, L), 0.0f);
         const bool coatFacesLight = coatStrength > 0.0f && dot(coatN, L) > 0.0f;
-        if (atten <= 0.0f || (NoL_i <= 0.0f && !coatFacesLight))
+        if (type < 2.5f && (atten <= 0.0f || (NoL_i <= 0.0f && !coatFacesLight)))
         {
             if (localLightIndex == 0u)
                 firstNoL = NoL_i;
@@ -1050,7 +1091,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
         // Without an entry (seen from beyond its shadow distance) the sun has no
         // cascades, only the far shadow.
         float sunShadowFade = 1.0f;
-        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
+        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u)
         {
             if (type < 0.5f)
             {
@@ -1120,6 +1161,18 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
             shadowVisibility *= KromContactVisibility(contacts, lightIndex);
 #endif // !KROM_SHADOWS_NONE
 
+        [branch] if (type > 2.5f)
+        {
+            float3 radiance = light.colorIntensity.rgb * light.colorIntensity.w * shadowVisibility;
+            float areaDiffuse = KromAreaDiffuse(rect, N);
+            if (localLightIndex == 0u) { firstNoL = areaDiffuse; firstShadowVisibility = shadowVisibility; }
+            float3 base = radiance * (1.0f - coatFv);
+            totalDirectDiffuse += base * kD_a * albedoValue * areaDiffuse;
+            totalDirectSpecular += base * KromAreaSpecular(rect, N, V, roughness, F0, F90);
+            if (coatStrength > 0.0f)
+                totalCoatSpecular += radiance * coatStrength * KromAreaSpecular(rect, coatN, V, coatRoughness, 0.04f.xxx, 1.0f);
+            continue;
+        }
         atten *= shadowVisibility;
         float3 lightColor = light.colorIntensity.rgb * light.colorIntensity.w * atten;
         if (localLightIndex == 0u)
@@ -1462,8 +1515,11 @@ MaskOutput main(float4 positionCS : SV_POSITION)
         const uint lightIndex = (uint)(shadowLights[shadowIndex].meta.x + 0.5f);
         const GpuLightData light = forwardPlusLights[lightIndex];
         const float type = light.params.w;
-        if (type >= 2.5f)
-            continue;
+        if (type > 2.5f)
+        {
+            KromRect panel = KromAreaRect(light.positionWS.xyz - positionWS, light.directionWS, light.params.xyz, light.positionWS.w);
+            if (panel.window <= 0.0f) continue;
+        }
         float3 L = float3(0.0f, 1.0f, 0.0f);
         if (type < 0.5f)
         {
@@ -1476,7 +1532,7 @@ MaskOutput main(float4 positionCS : SV_POSITION)
             L = (dist > 1e-5f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
             // Outside the light's reach (or cone) the shadow does not matter.
             float atten = CalcAttenuation(dist, light.params.z);
-            if (type > 1.5f)
+            if (type > 1.5f && type < 2.5f)
                 atten *= CalcSpotAttenuation(L, SafeNormalize(light.directionWS.xyz), light.params.x, light.params.y);
             if (atten <= 0.0f)
                 continue;
