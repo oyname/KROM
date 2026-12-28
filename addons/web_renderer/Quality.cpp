@@ -1282,6 +1282,20 @@ struct Quality final : QualityPipeline, Bindings
                 }
                 auto &slot=f.local[unsigned(f.lightInfo.x++)];
                 slot.positionRange={wt.matrix.TransformPoint({}),std::max(light.range,.001f)};
+                if (light.type == LightType::Area)
+                {
+                    // -3 selects the rectangle. Shadow storage holds its second half edge.
+                    slot.colorOuter={light.color*light.intensity,-3.f};
+                    slot.directionInner={wt.rotation.Rotate({.5f*std::max(.01f,light.areaWidth),0,0}),
+                                         PackAreaBeam(light)};
+                    slot.shadow={wt.rotation.Rotate({0,.5f*std::max(.01f,light.areaHeight),0}),0};
+                    if ((mask&1) && view.enableShadows && light.castShadows && light.shadowSettings.enabled)
+                    {
+                        slot.shadow.w=light.shadowSettings.strength;
+                        f.lightInfo.y=1;
+                    }
+                    return;
+                }
                 slot.colorOuter={light.color*light.intensity,light.type==LightType::Spot ?
                                   std::cos(light.spotOuterDeg*DEG_TO_RAD) : -2.f};
                 slot.directionInner={wt.matrix.TransformDirection(Vec3::Forward()).Normalized(),

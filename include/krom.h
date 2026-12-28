@@ -294,6 +294,14 @@ LPENTITY CreateSpotLight(const char* name = "SpotLight",
                          float range = 15.0f,
                          float innerDeg = 15.0f,
                          float outerDeg = 30.0f);
+LPENTITY CreateAreaLight(const char* name = "AreaLight",
+                         const engine::math::Vec3& position = {0.0f, 3.0f, 0.0f},
+                         const engine::math::Vec3& eulerDeg = {-60.0f, 0.0f, 0.0f},
+                         const engine::math::Vec3& color = {1.0f, 1.0f, 1.0f},
+                         float intensity = 10.0f,
+                         float range = 12.0f,
+                         float width = 1.0f,
+                         float height = 1.0f);
 // Returns null and logs an error when the file is missing or its importer
 // fails. A file whose extension has no importer is loaded as one simple mesh.
 LPENTITY CreateEntityFromAsset(const char* path, const char* name = nullptr);

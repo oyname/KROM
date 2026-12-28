@@ -1168,6 +1168,18 @@ LPENTITY CreateSpotLight(const char* name,
     return internal::CreateSpotLight(Get().world.get(), name, position, eulerDeg, color, intensity, range, innerDeg, outerDeg);
 }
 
+LPENTITY CreateAreaLight(const char* name,
+                         const engine::math::Vec3& position,
+                         const engine::math::Vec3& eulerDeg,
+                         const engine::math::Vec3& color,
+                         float intensity,
+                         float range,
+                         float width,
+                         float height)
+{
+    return internal::CreateAreaLight(Get().world.get(), name, position, eulerDeg, color, intensity, range, width, height);
+}
+
 // =============================================================================
 // Assets: model import, loading, materials, assignment, procedural meshes
 // (KromAssetApi.cpp)

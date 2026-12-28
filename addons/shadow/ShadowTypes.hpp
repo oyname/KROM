@@ -141,7 +141,7 @@ struct ShadowRequest
     if (!light.castShadows || !light.shadowSettings.enabled)
         return ShadowTechnique::None;
     if (rayTracingAvailable && light.shadowSettings.method == ShadowMethod::Ray &&
-        (light.type == LightType::Point || light.type == LightType::Spot))
+        (light.type == LightType::Point || light.type == LightType::Spot || light.type == LightType::Area))
         return ShadowTechnique::RayTraced;
 
     switch (light.type)
@@ -151,6 +151,7 @@ struct ShadowRequest
             ? ShadowTechnique::CascadedShadowMap
             : ShadowTechnique::ShadowMap2D;
     case LightType::Spot:        return ShadowTechnique::ShadowMap2D;
+    case LightType::Area:
     case LightType::Point:       return ShadowTechnique::ShadowMapCube;
     default:                     return ShadowTechnique::None;
     }

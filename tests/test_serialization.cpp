@@ -1003,6 +1003,35 @@ static void TestLightShadowMethodRead(test::TestContext& ctx)
     CHECK(ctx, read("{\"shadowMethod\": \"Ray\"}") == ShadowMethod::Map);
 }
 
+static void TestAreaLightFields(test::TestContext& ctx)
+{
+    using namespace engine::addons::lighting;
+    LightComponent panel;
+    panel.type = LightType::Area;
+    panel.areaWidth = 2.5f;
+    panel.areaHeight = 0.125f;
+    panel.areaBeam = AreaBeam::Doors;
+    panel.doorAngleDeg = 15.f;
+    panel.doorLength = 0.4f;
+    panel.areaShadowScale = 0.27f;
+    panel.areaFeather = 0.35f;
+    panel.castShadows = panel.shadowSettings.enabled = true;
+    JsonWriter out;
+    out.BeginObject();
+    WriteLightingFields(out, panel);
+    out.EndObject();
+    std::string err;
+    const auto loaded = ReadLightingFields(JsonParser::Parse(out.GetString(), err));
+    CHECK(ctx, err.empty() && loaded.type == LightType::Area);
+    CHECK(ctx, loaded.areaWidth == panel.areaWidth && loaded.areaHeight == panel.areaHeight);
+    CHECK(ctx, loaded.castShadows && loaded.shadowSettings.enabled);
+    CHECK(ctx, loaded.areaShadowScale == panel.areaShadowScale);
+    CHECK(ctx, loaded.areaBeam == AreaBeam::Doors && loaded.areaFeather == panel.areaFeather &&
+               PackAreaBeam(loaded) == float((151u << 14u) | 400u));
+    const auto old = ReadLightingFields(JsonParser::Parse(R"({"lightType":2})", err));
+    CHECK(ctx, old.type == LightType::Spot && old.areaWidth == 1.f && old.areaHeight == 1.f);
+}
+
 int RunSerializationTests()
 {
     engine::Debug::MinLevel = engine::LogLevel::Fatal;
@@ -1010,6 +1039,7 @@ int RunSerializationTests()
     test::TestSuite suite("Serialization");
     suite
         .Add("JsonParser primitives",         TestJsonParserPrimitives)
+        .Add("Area light dimensions and legacy lights", TestAreaLightFields)
         .Add("Light shadowMethod: old scenes Map, values clamped", TestLightShadowMethodRead)
         .Add("JsonParser object",             TestJsonParserObject)
         .Add("JsonParser array",              TestJsonParserArray)

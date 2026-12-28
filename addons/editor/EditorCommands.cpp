@@ -1165,6 +1165,7 @@ static const char* LightTypeName(LightType type) noexcept
     case LightType::Directional: return "Directional Light";
     case LightType::Point:       return "Point Light";
     case LightType::Spot:        return "Spot Light";
+    case LightType::Area:        return "Area Light";
     default:                     return "Light";
     }
 }
@@ -1186,6 +1187,8 @@ static EntityID CreateLightEntityRaw(EditorFrameContext& ctx, LightType type, En
     light.spotInnerDeg = 18.f;
     light.spotOuterDeg = 35.f;
     light.castShadows = true;
+    if (type == LightType::Area)
+        light.shadowSettings.method = ShadowMethod::Ray;
     light.shadowSettings.enabled = light.castShadows;
     light.shadowSettings.resolution = type == LightType::Directional ? 2048u : 1024u;
     light.shadowSettings.cascadeCount = 1u;

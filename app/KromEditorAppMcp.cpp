@@ -2494,12 +2494,12 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "Creates an object in the open scene (one undo step; name and position may add one more). "
         "kind 'asset' places a model (.glb/.gltf) or prefab from asset_list like a drop from the asset "
         "browser; without position it appears in front of the editor camera. kind 'empty', 'light' "
-        "(lightType directional/point/spot) or 'camera' creates that object, optionally under a parent. "
+        "(lightType directional/point/spot/area) or 'camera' creates that object, optionally under a parent. "
         "The new object becomes the selection. Needs 'Allow Scene Changes'.",
         R"j({"type":"object","required":["kind"],"properties":{)j"
         R"j("kind":{"type":"string","enum":["asset","empty","light","camera"]},)j"
         R"j("path":{"type":"string","description":"kind asset: path relative to Assets (from asset_list)"},)j"
-        R"j("lightType":{"type":"string","enum":["directional","point","spot"],"description":"kind light, default point"},)j"
+        R"j("lightType":{"type":"string","enum":["directional","point","spot","area"],"description":"kind light, default point"},)j"
         R"j("name":{"type":"string"},)j"
         R"j("position":{"type":"array","items":{"type":"number"},"description":"[x,y,z]; local position when a parent is given"},)j"
         R"j("parent":{"type":"integer","description":"Stable id of the parent (not for kind asset)"}}})j",
@@ -2562,6 +2562,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             {
                 const std::string type = call.ArgString("lightType", "point");
                 const LightType lightType = type == "directional" ? LightType::Directional
+                                          : type == "area" ? LightType::Area
                                           : type == "spot" ? LightType::Spot : LightType::Point;
                 created = renderer::addons::editor::CreateLightEntity(ctx, lightType, parent);
             }

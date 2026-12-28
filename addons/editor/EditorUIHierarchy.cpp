@@ -470,6 +470,7 @@ void DrawEntityList(EditorFrameContext& ctx)
                 {
                 case LightType::Directional: icon = &icons->lightDirectional; break;
                 case LightType::Spot:        icon = &icons->lightSpot;        break;
+                case LightType::Area:        icon = nullptr; typePrefix = ICON_LC_SQUARE; break;
                 default:                     icon = &icons->lightPoint;       break;
                 }
             }
@@ -838,6 +839,8 @@ void DrawEntityList(EditorFrameContext& ctx)
                     CreateLightEntity(ctx, LightType::Point, createParent);
                 if (ImGui::MenuItem(TranslateLabel("component.spot_light", "Spot Light").c_str()))
                     CreateLightEntity(ctx, LightType::Spot, createParent);
+                if (ImGui::MenuItem(TranslateLabel("component.area_light", "Area Light").c_str()))
+                    CreateLightEntity(ctx, LightType::Area, createParent);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("hierarchy.post_process_volume", "Post-Process Volume").c_str()))
                     CreatePostProcessVolumeEntity(ctx, createParent);
@@ -1094,6 +1097,8 @@ void DrawEntityList(EditorFrameContext& ctx)
                 CreateLightEntity(ctx, LightType::Point, createParent);
             if (ImGui::MenuItem(TranslateLabel("component.spot_light", "Spot Light").c_str()))
                 CreateLightEntity(ctx, LightType::Spot, createParent);
+            if (ImGui::MenuItem(TranslateLabel("component.area_light", "Area Light").c_str()))
+                CreateLightEntity(ctx, LightType::Area, createParent);
 
             ImGui::Separator();
             if (ImGui::MenuItem(TranslateLabel("hierarchy.post_process_volume", "Post-Process Volume").c_str()))

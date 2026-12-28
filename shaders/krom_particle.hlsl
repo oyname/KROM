@@ -175,6 +175,7 @@ Texture2D   shadowMap      : register(t4);
 TextureCube tIBLIrradiance : register(t5);
 
 #include "light_attenuation.hlsl"
+#include "area_ltc.hlsl"
 #define KROM_SHADOW_CSM_LOAD
 #include "shadow_csm_lookup.hlsl"
 #include "pbr_local_probe.hlsl"
@@ -306,6 +307,12 @@ void KromParticleSceneLight(KromParticleInput IN, float3 N, bool surface, float3
             light = lights[min(i, 6u)];
 
         const float type = light.params.w;
+        KromRect rect = (KromRect)0;
+        [branch] if (type > 2.5f)
+        {
+            rect = KromAreaRect(light.positionWS.xyz - IN.positionWS, light.directionWS, light.params.xyz, light.positionWS.w);
+            if (rect.window <= 0.0f) continue;
+        }
         float3 L;
         float atten = 1.0f;
         float dist = 1.0f;
@@ -318,7 +325,7 @@ void KromParticleSceneLight(KromParticleInput IN, float3 N, bool surface, float3
             L = toLight / dist;
             // Particles fly through lights: no blinding spot inside 0.3 m.
             atten = KromDistanceAttenuation(max(dist, 0.3f), light.params.z);
-            if (type > 1.5f)
+            if (type > 1.5f && type < 2.5f)
                 atten *= KromSpotAttenuation(L, normalize(light.directionWS.xyz), light.params.x, light.params.y);
         }
         if (atten <= 0.0f)
@@ -333,6 +340,17 @@ void KromParticleSceneLight(KromParticleInput IN, float3 N, bool surface, float3
                 visibility = KromCsmVisibilityLoad(P, L, L, index, inside);
             else
                 visibility = KromParticleLocalShadow(P, L, dist, index);
+        }
+        [branch] if (type > 2.5f)
+        {
+            float3 radiance = light.colorIntensity.rgb * light.colorIntensity.w * visibility;
+            float areaDiffuse = KromAreaDiffuse(rect, N);
+            diffuseLight += radiance * areaDiffuse;
+#ifdef KROM_PARTICLE_SURFACE
+            if (surface)
+                specularLight += radiance * KromAreaSpecular(rect, N, V, roughness, F0, F90);
+#endif
+            continue;
         }
         const float diffuse = surface ? saturate(dot(N, L)) : 0.5f + 0.5f * dot(N, L);
         diffuseLight += light.colorIntensity.rgb * (light.colorIntensity.w * atten * visibility * diffuse / 3.14159265f);

@@ -114,6 +114,12 @@ uint64_t ComputeProbeInputHash(const ecs::World& world, EntityID probeEntity)
             e.F(light.range);
             e.F(light.spotInnerDeg);
             e.F(light.spotOuterDeg);
+            if (light.type == LightType::Area)
+            {
+                e.F(light.areaWidth);
+                e.F(light.areaHeight);
+                e.F(PackAreaBeam(light));
+            }
             e.U32(light.castShadows ? 1u : 0u);
             // Probe captures render like the main view, so a ray-traced shadow
             // (hard, other near-light behaviour) is part of the bake. Only

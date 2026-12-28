@@ -862,6 +862,37 @@ LPENTITY CreateSpotLight(engine::ecs::World* world,
     return entity;
 }
 
+LPENTITY CreateAreaLight(engine::ecs::World* world,
+                         const char* name,
+                         const engine::math::Vec3& position,
+                         const engine::math::Vec3& eulerDeg,
+                         const engine::math::Vec3& color,
+                         float intensity,
+                         float range,
+                         float width,
+                         float height)
+{
+    const LPENTITY entity = CreateEntity(world, name);
+    if (!entity.IsValid())
+        return NULL_LPENTITY;
+
+    SetPosition(world, entity, position);
+    SetRotationEulerDeg(world, entity, eulerDeg.x, eulerDeg.y, eulerDeg.z);
+
+    engine::LightComponent light{};
+    light.type = engine::LightType::Area;
+    light.color = color;
+    light.intensity = intensity;
+    light.range = std::max(range, 0.01f);
+    light.areaWidth = std::clamp(width, 0.01f, 100000.f);
+    light.areaHeight = std::clamp(height, 0.01f, 100000.f);
+    light.castShadows = light.shadowSettings.enabled = true;
+    light.shadowSettings.method = engine::ShadowMethod::Ray;
+    light.shadowSettings.maxDistance = light.range;
+    world->Add<engine::LightComponent>(entity, light);
+    return entity;
+}
+
 LPENTITY FindEntity(engine::ecs::World* world, const char* name)
 {
     if (!world || !name)

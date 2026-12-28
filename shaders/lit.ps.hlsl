@@ -178,6 +178,7 @@ float3 SampleNormal(float2 uv, float3 baseNormalWS, float4 tangentWS, float3 pos
 }
 
 #include "light_attenuation.hlsl"
+#include "area_ltc.hlsl"
 
 float CalcAttenuation(float dist, float range)
 {
@@ -390,6 +391,12 @@ float4 main(PSInput IN) : SV_Target
     for (uint i = 0; i < lightCount; ++i)
     {
         const float type = lights[i].params.w;
+        KromRect rect = (KromRect)0;
+        [branch] if (type > 2.5f)
+        {
+            rect = KromAreaRect(lights[i].positionWS.xyz - IN.positionWS, lights[i].directionWS, lights[i].params.xyz, lights[i].positionWS.w);
+            if (rect.window <= 0.0f) continue;
+        }
         float3 L = float3(0.0f, 1.0f, 0.0f);
         float attenuation = 1.0f;
         float shadowVisibility = 1.0f;
@@ -404,14 +411,14 @@ float4 main(PSInput IN) : SV_Target
             float dist = length(toL);
             L = (dist > 1e-5f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
             attenuation = CalcAttenuation(dist, lights[i].params.z);
-            if (type > 1.5f)
+            if (type > 1.5f && type < 2.5f)
                 attenuation *= CalcSpotAttenuation(L, SafeNormalize(lights[i].directionWS.xyz),
                                                    lights[i].params.x, lights[i].params.y);
         }
 
 #ifndef KROM_SHADOWS_NONE
         gKromShadowToLight = L;
-        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowLightCount > 0u && type < 2.5f)
+        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowLightCount > 0u)
         {
             [loop]
             for (uint shadowIndex = 0u; shadowIndex < shadowLightCount; ++shadowIndex)
@@ -516,6 +523,15 @@ float4 main(PSInput IN) : SV_Target
         if (!(debugFlags & DBG_DISABLE_SHADOWS))
             shadowVisibility *= KromContactVisibility(contacts, i);
 #endif
+        [branch] if (type > 2.5f)
+        {
+            float3 radiance = lights[i].colorIntensity.rgb * lights[i].colorIntensity.w * shadowVisibility;
+            float areaDiffuse = KromAreaDiffuse(rect, N);
+            if (i == 0u) { firstNoL = areaDiffuse; firstShadowVisibility = shadowVisibility; }
+            lighting += radiance * (albedo4.rgb * areaDiffuse +
+                specularStrength * KromAreaSpecular(rect, N, V, roughness, 1.0f.xxx, 1.0f));
+            continue;
+        }
         attenuation *= shadowVisibility;
 
         float NoL = max(dot(N, L), 0.0f);

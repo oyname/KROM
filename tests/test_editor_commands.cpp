@@ -7364,7 +7364,7 @@ static void TestPostProcessVolumeEditing(test::TestContext& ctx)
     const EntityID empty = CreateEmptyEntity(editor, "Entity", NULL_ENTITY);
     CHECK(ctx, isPlaced(empty, inFront));
     CHECK(ctx, isPlaced(CreateCameraEntity(editor, NULL_ENTITY), inFront));
-    for (const LightType type : {LightType::Directional, LightType::Point, LightType::Spot})
+    for (const LightType type : {LightType::Directional, LightType::Point, LightType::Spot, LightType::Area})
         CHECK(ctx, isPlaced(CreateLightEntity(editor, type, NULL_ENTITY), inFront));
     for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
     {
