@@ -3334,6 +3334,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_update_ms.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_TRACE 1\n#define SC_APPLY_MSAA 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
         { "ddgi_hybrid_throttle_update.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_THROTTLE_OFFSCREEN 1\n#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
         { "ddgi_hybrid_throttle_update_ms.cs", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_THROTTLE_OFFSCREEN 1\n#define DDGI_TRACE 1\n#define SC_APPLY_MSAA 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },

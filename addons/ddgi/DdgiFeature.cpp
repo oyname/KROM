@@ -51,6 +51,7 @@ struct State
     bool ready = false;
     bool failed = false;
     bool hybrid = false;
+    bool stableEdges = false;
 
     void Release()
     {
@@ -97,6 +98,12 @@ struct State
         {
             prefix += "#define DDGI_THROTTLE_OFFSCREEN 1\n";
             Debug::Log("DDGI: offscreen probe throttling enabled");
+        }
+        stableEdges = hybrid && enabled("KROM_DDGI_STABLE_EDGES");
+        if (stableEdges)
+        {
+            prefix += "#define DDGI_STABLE_EDGES 1\n";
+            Debug::Log("DDGI: stable edge experiment enabled");
         }
         if (forwardGrid) Debug::Log("DDGI: experimental forward grid enabled");
         static constexpr const char* names[] = {
@@ -192,14 +199,14 @@ struct State
         {
             if (!view.valid || !depth.IsValid()) return;
             cmd.SetPipeline(output[msaa]);
-            if (!sc::BindSurfaceCacheForTracing(ec, *res, bindings, *frame->world, stage, w, h, false)) return;
+            if (!sc::BindSurfaceCacheForTracing(ec, *res, bindings, *frame->world, stage, w, h, stableEdges)) return;
             cmd.SetShaderResource(kProbeSlot, view.buffers[view.index], stage);
             cmd.SetShaderResource(TexSlots::PassSRV0, depth, stage);
             cmd.Draw(3, 1, 0, 0);
             cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), stage);
         }
         cmd.SetShaderResource(kProbeSlot, BufferHandle::Invalid(), stage);
-        sc::UnbindSurfaceCacheForTracing(ec, stage, update);
+        sc::UnbindSurfaceCacheForTracing(ec, stage, update || stableEdges);
     }
 };
 

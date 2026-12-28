@@ -99,3 +99,21 @@ Im Vulkan-Prototyp mit obigem Messablauf lag der Median beim Auto bei 125,96 sta
 ### Ansatz für einen Vergleich mit Radiance Cascades
 
 KROM ordnet die Treffer seiner Bildschirmstrahlen nach Entfernung in vier Kaskaden ein. DDGI speichert bereits über Richtungen integrierte Bestrahlungsstärke pro Achse. Diese Werte können die richtungsabhängigen Strahldichten beim Zusammenführen der Kaskaden nicht direkt ersetzen. Für einen Versuch bieten sich kleine helle Emitter an. Zunächst ließen sich die Auswahl von Emittern und die Richtungsabtastung aus RC prüfen. Dabei muss die Gewichtung den geänderten Abtastwahrscheinlichkeiten folgen, damit die gleiche Lichtenergie nicht zweimal eingeht. Für diese Kombination liegen noch keine Messungen vor.
+
+### Level 3 mit rotierenden Objekten
+
+Die Spielansicht zeigt 500 Drachen, 500 Autos, 240 UV-Varianten und Modus 2. In einer Testkopie wurde der durch die Taste 2 gewählte SingleLoop direkt gestartet. Für die Bildreihe blieben die Objekte fünf Aufnahmen stehen, drehten sich in 16 Schritten zu 10 ms Simulationszeit und standen dann weitere sechs Aufnahmen still. Die zeitlichen Filter liefen zwischen den Aufnahmen weiter. Die GPU-Messung lief danach mit kontinuierlicher Rotation und normaler Zeitschrittweite. Die Skripte des Originalprojekts blieben unverändert.
+
+Der experimentelle Schalter `KROM_DDGI_STABLE_EDGES=1` wirkt nur zusammen mit `KROM_DDGI_HYBRID=1`. Neue Bildschirmproben erhalten ihr Gewicht schrittweise über acht Aktualisierungen. Bei geringer Abdeckung prüft der Shader vier Tiefenwerte im Abstand von vier Pixeln und mischt an Konturen vor dem Himmel die Umgebungsbeleuchtung bei. Eine frühe Version ohne diese Tiefenprüfung erzeugte Lichtflecken hinter der Kugel und wurde verworfen.
+
+GTX 1660 SUPER, Vulkan, 1244 × 672, MSAA 2×, TAA, SSR, adaptive Gitteraktualisierung. GPU-Zeiten als Median aus fünf 60-Bild-Fenstern. Die DDGI-Zeit enthält nur den DDGI-Pass. Weitere GI-Kosten fallen beispielsweise im Surface Cache an.
+
+| Variante | GPU gesamt | DDGI-Pass | Kurze Helligkeitssprünge je Drehschritt |
+|---|---:|---:|---:|
+| Hybrid bisher | 9,30 ms | 0,89 ms | 329 |
+| Hybrid mit Kantenschutz | 9,31 ms | 0,90 ms | 309 |
+| GI aus | 5,89 ms | – | 300 |
+
+Gezählt wurden Pixel mit zwei entgegengesetzten Helligkeitsänderungen von jeweils über 20 auf einer Skala bis 255 in drei aufeinanderfolgenden Aufnahmen. Die Auswahl beschränkt sich auf überwiegend dunkle oder wenig blaue Pixel im Bereich der Modelle, ohne HUD und zentrale Kugel. Diese Zahl erfasst auch echte Bewegung. Sie ist kein isoliertes Maß für Flimmern.
+
+Keine Freigabe. Die hellen Ränder und zeitlichen Schwankungen sind noch sichtbar. Die Aufnahmen zeigen auch ohne GI helle Konturen. Der helle Wandbereich in Room 2 bleibt bestehen. Die getrennten Editorläufe am Auto und in Room 2 erreichten mit dem Versuch 120 und 119 FPS gegenüber zuvor 126 und 133 FPS. Diese Werte wurden zu unterschiedlichen Zeitpunkten ermittelt. Ein gleichbleibendes Leistungsniveau ist nicht nachgewiesen. DirectX 11, längere Kamerafahrten im laufenden Spiel und die isolierte Prüfung der Reflexionen stehen aus.

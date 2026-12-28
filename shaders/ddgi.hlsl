@@ -3,6 +3,8 @@
 // The surface cache supplies hit radiance, including indirect bounces.
 #ifdef DDGI_TRACE
 #include "scene_bvh_trace.hlsl"
+#endif
+#if defined(DDGI_TRACE) || defined(DDGI_STABLE_EDGES)
 #define SC_WITH_ENVIRONMENT 1
 #endif
 #include "surface_cache_common.hlsl"
@@ -404,6 +406,11 @@ float4 ScreenGather(int2 pixel, float3 world, float3 n)
         // Symmetric plane distance retains neighbours along smooth curves.
         float w = weight.x * weight.y * smoothstep(0.55f, 0.94f, dot(m, n));
         w *= 1.0f - smoothstep(0.003f, 0.015f, abs(dot(n + m, delta)) / dist);
+#ifdef DDGI_STABLE_EDGES
+        // New screen probes on a moving silhouette have little history.
+        // Fade their contribution in instead of promoting a single hit.
+        w *= smoothstep(0.0f, 8.0f, float(entry.w));
+#endif
         sum += float4(asfloat(entry.xyz), 1.0f) * w;
     }
     return sum;
@@ -452,6 +459,26 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
     {
 #ifdef DDGI_HYBRID
         float4 cached = ScreenGather(p, world, n);
+#ifdef DDGI_STABLE_EDGES
+        // A rotating silhouette against the sky frequently has only one
+        // weak screen sample. Do not normalize its noise to full strength.
+        // Never inject sky light at an interior depth discontinuity.
+        float skyWeight = 0.0f;
+        [branch] if (cached.a < 0.60f)
+        {
+            const int2 end = int2(scViewportWidth, scViewportHeight) - 1;
+            const int2 dx = int2(4, 0), dy = int2(0, 4);
+            const float4 z4 = float4(Depth(max(p - dx, 0)), Depth(min(p + dx, end)),
+                                     Depth(max(p - dy, 0)), Depth(min(p + dy, end)));
+            skyWeight = saturate(dot(1.0f - step(1e-8f, z4), 0.5f.xxxx));
+        }
+        [branch] if (skyWeight > 0.0f)
+        {
+            const float support = smoothstep(0.0f, 0.60f, cached.a);
+            const float3 ambient = ScFarFieldIrradiance(world, n);
+            cached += float4(ambient, 1.0f) * (0.6f * skyWeight * (1.0f - support));
+        }
+#endif
         [branch] if (cached.a < 0.35f)
         {
             const float4 fallback = SurfaceLight(world, n);
