@@ -232,10 +232,15 @@ bool Create(Res& res)
     }
     res.vsFullscreen = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Vertex, sc::kFullscreenVsHlsl,
                                                      "radiance_cascades_fullscreen.vs");
+    const char* edges = std::getenv("KROM_RC_EDGE_ROWS");
+    const bool edgeRows = edges && std::string_view(edges) == "1";
     for (uint32_t i = 0u; i < Res::kOutputCount; ++i)
     {
         const char* name = kRadianceCascadesOutputNames[i];
-        res.psOutput[i] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Fragment, kRadianceCascadesOutputHlsl[i], name);
+        std::string source = kRadianceCascadesOutputHlsl[i];
+        if ((i == Res::kUpsample || i == Res::kUpsampleMs) && edgeRows)
+            source.insert(0, "#define RC_EDGE_ROWS 1\n");
+        res.psOutput[i] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Fragment, source.c_str(), name);
         res.outputPipelines[i] = sc::CreateSurfaceCacheFullscreen(device, res.vsFullscreen, res.psOutput[i], name, Format::RGBA32_FLOAT);
         ok = ok && res.outputPipelines[i].IsValid();
     }
@@ -511,25 +516,50 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 params[cascade] = cb;
         }
         cmd.SetShaderResource(kParamsSlot, cb, stage);
+        return kernel + variant;
+    };
+    // Detailed timestamps replace the coarse groups so their times never
+    // overlap in the profiler. Keep normal rendering free of extra queries.
+    static const bool detail = [] {
+        const char* value = std::getenv("KROM_RC_PROFILE");
+        return value && std::string_view(value) == "1";
+    }();
+    const auto finish = [&](uint32_t kernel, uint32_t cascade, uint32_t start)
+    {
+        if (!detail) return;
+        static constexpr const char* labels[] = {
+            "Clear", "Mark", "MarkMS", "Count", "CountMS", "Gather", "Chain", "ClearBins",
+            "Trace", "TraceMS", "Accumulate", "Merge", "Irradiance", "Emitters", "Emissive",
+            "Reduce", "EmitterPower", "EmitterSelect", "EmitterSort", "TraceOpaque", "TraceOpaqueMS", "Args"
+        };
+        static_assert(std::size(labels) == Res::kKernelCount);
+        char name[48];
+        std::snprintf(name, sizeof(name), "%s.%u", labels[kernel], cascade);
+        ec.EndGpuPart(name, start);
     };
     // The backends put a UAV barrier after every dispatch.
     const auto run = [&](uint32_t kernel, uint32_t cascade, uint32_t x, uint32_t y = 1u)
     {
-        prepare(kernel, cascade);
+        const auto start = detail ? ec.BeginGpuPart() : 0u;
+        const auto actual = prepare(kernel, cascade);
         cmd.Dispatch(x, y, 1u);
+        finish(actual, cascade, start);
     };
     // For the probes there are (record of RC_ARGS); without it for the whole pool, where
     // the threads beyond the last probe return at once. The same result either way.
     const auto runProbes = [&](uint32_t kernel, uint32_t cascade, uint32_t record, uint32_t wholePool)
     {
-        prepare(kernel, cascade);
+        const auto start = detail ? ec.BeginGpuPart() : 0u;
+        const auto actual = prepare(kernel, cascade);
         if (res.args.IsValid())
             cmd.DispatchIndirect(res.args, record * sizeof(DispatchIndirectArgs));
         else
             cmd.Dispatch(wholePool, 1u, 1u);
+        finish(actual, cascade, start);
     };
     const auto timed = [&](const char* name, auto&& body)
     {
+        if (detail) { body(); return; }
         const uint32_t part = ec.BeginGpuPart();
         body();
         ec.EndGpuPart(name, part);

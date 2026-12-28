@@ -3377,6 +3377,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shaders.push_back({ rc::kRadianceCascadesKernelNames[i], rc::kRadianceCascadesKernelHlsl[i], assets::ShaderStage::Compute });
     for (uint32_t i = 0u; i < rc::RadianceCascadesResources::kOutputCount; ++i)
         shaders.push_back({ rc::kRadianceCascadesOutputNames[i], rc::kRadianceCascadesOutputHlsl[i], assets::ShaderStage::Fragment });
+    shaders.push_back({ "rc_edges.ps", "#define RC_UPSAMPLE 1\n#define RC_EDGE_ROWS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Fragment });
+    shaders.push_back({ "rc_edges_ms.ps", "#define RC_UPSAMPLE 1\n#define RC_EDGE_ROWS 1\n#define SC_APPLY_MSAA 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Fragment });
     // Contact shadows (addons/contact_shadow): screen space and with the scene BVH ray.
     namespace cs = engine::renderer::addons::contact_shadow;
     static const std::string contactTrace[4] = { cs::ContactShadowTraceSource(false, false), cs::ContactShadowTraceSource(false, true),
