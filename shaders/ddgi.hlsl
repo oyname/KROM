@@ -191,6 +191,30 @@ float Visibility(uint base, float3 delta, float dist)
     return p;
 }
 
+KROM_BUFFER_SRV(StructuredBuffer<uint4>, anchors, 14);
+
+// Beyond the probe volume, interpolate the display values along the receiving
+// surface. Reject unrelated sheets and renormalize sparse neighbourhoods.
+float4 SurfaceLight(float3 world, float3 n)
+{
+    const uint level = ScLevel(world);
+    const float size = ScCellSizeOfLevel(level);
+    const uint bucket = ScNormalBucket(n);
+    float4 sum = 0.0f;
+    [loop] for (uint i = 0u; i < 4u; ++i)
+    {
+        float weight;
+        const int3 q = ScSurfaceTap(world, n, size, bucket, i, weight);
+        const uint slot = FindCell(ScMakeKeyAt(q, level, bucket));
+        if (slot == SC_NONE || cells[slot].w == 0u) continue;
+        weight *= ScSurfaceWeight(world, n, size, anchors[slot]);
+        const uint word = slot * SC_ACCUM_WORDS + SC_ACCUM_DISPLAY;
+        const float3 cached = asfloat(uint3(accum[word], accum[word+1u], accum[word+2u]));
+        sum += float4(cached, 1.0f) * weight;
+    }
+    return sum;
+}
+
 float4 main(float4 screen : SV_POSITION) : SV_Target
 {
     const int2 p = int2(screen.xy);
@@ -226,13 +250,9 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
     float3 light = sum.rgb / max(sum.a, 1e-6f);
     if (fade > 0.0f || sum.a < 1e-5f)
     {
-        const uint slot = FindCell(ScMakeKey(world,n));
-        if (slot != SC_NONE && cells[slot].w != 0u)
-        {
-            const uint word = slot * SC_ACCUM_WORDS + SC_ACCUM_DISPLAY;
-            const float3 cached = asfloat(uint3(accum[word],accum[word+1u],accum[word+2u]));
-            light = lerp(light, cached, sum.a < 1e-5f ? 1.0f : fade);
-        }
+        const float4 cached = SurfaceLight(world, n);
+        if (cached.a > 1e-6f)
+            light = lerp(light, cached.rgb / cached.a, sum.a < 1e-5f ? 1.0f : fade);
         else if (sum.a < 1e-5f) return 0.0f;
     }
     const float depth = dot(world - cameraPositionWS.xyz, normalize(cameraForwardWS.xyz));

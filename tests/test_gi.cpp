@@ -485,7 +485,7 @@ void main(uint3 id : SV_DispatchThreadID)
     [unroll] for (uint i = 0u; i < 4u; ++i)
     {
         float w;
-        const int3 q = RcSurfaceTap(P, n, size, bucket, i, w);
+        const int3 q = ScSurfaceTap(P, n, size, bucket, i, w);
         total += w;
         if (all(q == home)) local += w;
     }
@@ -504,10 +504,10 @@ void main(uint3 id : SV_DispatchThreadID)
                        all(RcResolveLight(lit, missing, 1, 1) == value) &&
                        all(RcResolveLight(missing, lit, 1, 1) == value) &&
                        all(RcResolveLight(dark, lit, 0.5f, 1) == float4(1, 2, 3, 1));
-    gWork[j] = valid && RcSurfaceWeight(P, n, size, flat) == 1.0f &&
-               RcSurfaceWeight(P, n, size, arc) == 1.0f &&
-               RcSurfaceWeight(P, n, size, layer) == 0.0f &&
-               RcSurfaceWeight(P, n, size, opposite) == 0.0f ? 1u : 0u;
+    gWork[j] = valid && ScSurfaceWeight(P, n, size, flat) == 1.0f &&
+               ScSurfaceWeight(P, n, size, arc) == 1.0f &&
+               ScSurfaceWeight(P, n, size, layer) == 0.0f &&
+               ScSurfaceWeight(P, n, size, opposite) == 0.0f ? 1u : 0u;
 }
 )";
     RunGiUintPair(ctx, cs, 1024u, 16u, [&](const uint32_t* grid, const uint32_t* surface)
