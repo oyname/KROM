@@ -17,20 +17,43 @@ static const float3 Offset = float3(0.39f, 0.53f, 0.41f);
 static const float MaxDistance = 2.5f;
 static const float PeakFactor = 8.0f;
 static const float3 BaseSpacing = float3(1.25f, 1.0f, 1.25f);
+#else
+static const float MaxDistance = 2.0f;
+static const float PeakFactor = 3.0f;
+static const float3 BaseSpacing = float3(1.0f, 1.0f, 1.0f);
+#endif
+static const float3 Spacing = BaseSpacing / DDGI_DENSITY;
+
+// Fade distances use the original coverage even when samples are denser.
+#ifdef DDGI_FORWARD_GRID
 float3 GridCentre()
 {
     const float3 forward = normalize(cameraForwardWS.xyz);
     return cameraPositionWS.xyz + forward * (5.25f / max(ScProbeDistance(forward / BaseSpacing), 1e-5f));
 }
-static const float3 Spacing = BaseSpacing / DDGI_DENSITY;
-int3 GridMin() { return int3(round((GridCentre() - Offset) / Spacing - 0.5f * float3(Dim - 1))); }
-#else
-static const float MaxDistance = 2.0f;
-static const float PeakFactor = 3.0f;
-static const float3 BaseSpacing = float3(1.0f, 1.0f, 1.0f);
-static const float3 Spacing = BaseSpacing / DDGI_DENSITY;
-int3 GridMin() { return int3(floor((cameraPositionWS.xyz - Offset) / Spacing)) - Dim / 2; }
+
+float GridReach(float3 fromCentre)
+{
+    const float3 delta = abs(fromCentre) / BaseSpacing;
+    return max(max(delta.x, delta.z), delta.y * (7.0f / 3.0f));
+}
 #endif
+
+int3 GridMin()
+{
+#ifdef DDGI_FORWARD_GRID
+    return int3(round((GridCentre() - Offset) / Spacing - 0.5f * float3(Dim - 1)));
+#else
+    return int3(floor((cameraPositionWS.xyz - Offset) / Spacing)) - Dim / 2;
+#endif
+}
+
+// Seven words per probe for the key and history, then six filtered lobes.
+uint DisplayBase(uint base)
+{
+    return 7u * GridProbeCount + (base / 7u) * 6u;
+}
+
 uint Address(int3 cell)
 {
     const uint3 p = uint3(cell) & uint3(Dim - 1);
@@ -40,7 +63,7 @@ uint Address(int3 cell)
 #ifndef DDGI_TRACE
 float3 ReadIrradiance(uint base, float3 n)
 {
-    const uint display = 7u * GridProbeCount + (base / 7u) * 6u;
+    const uint display = DisplayBase(base);
     float3 sum = 0.0f;
     [unroll] for (uint i = 0; i < 3u; ++i)
         sum += n[i]*n[i] * asfloat(field[display + 2u*i + (n[i] < 0 ? 1u : 0u)].xyz);

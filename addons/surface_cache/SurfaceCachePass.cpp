@@ -399,7 +399,13 @@ ShaderHandle CompileShader(IDevice& device, assets::ShaderTargetProfile target, 
         const char* v = std::getenv(key);
         return v && std::strcmp(v, "1") == 0;
     };
-    if (option("KROM_SC_GROUP_RAYS") && std::strstr(source, "SC_KERNEL_TRACE"))
+    // An explicit environment value overrides the local build preference.
+    bool groupRays = option("KROM_SC_GROUP_RAYS");
+#ifdef KROM_VULKAN_GROUP_CELL_RAYS
+    if (!std::getenv("KROM_SC_GROUP_RAYS"))
+        groupRays = target == assets::ShaderTargetProfile::Vulkan_SPIRV;
+#endif
+    if (groupRays && std::strstr(source, "SC_KERNEL_TRACE"))
         asset.sourceCode.insert(0, "#define SC_GROUP_CELL_RAYS 1\n");
     if (option("KROM_PROBE_SOBOL") && (std::strstr(source, "SC_GATHER_RAYS") || std::strstr(source, "ddgi_screen.hlsl")))
         asset.sourceCode.insert(0, "#define SC_PROBE_SOBOL 1\n");

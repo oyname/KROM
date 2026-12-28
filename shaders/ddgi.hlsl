@@ -207,7 +207,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (lane < 7u) nextField[base + lane] = field[base + lane];
         if (lane < 6u)
         {
-            const uint slot = 7u * GridProbeCount + (base / 7u) * 6u + lane;
+            const uint slot = DisplayBase(base) + lane;
             nextField[slot] = field[slot];
         }
         return;
@@ -238,7 +238,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             if (lane < 7u) nextField[base + lane] = field[base + lane];
             if (lane < 6u)
             {
-                const uint slot = 7u * GridProbeCount + (base / 7u) * 6u + lane;
+                const uint slot = DisplayBase(base) + lane;
                 nextField[slot] = field[slot];
             }
             return;
@@ -273,7 +273,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     float2 depth = moments.xy / max(moments.z, 1e-5f);
     // Separate the accumulated estimate from its display value. Low-pass
     // the residual eight-phase ripple without filtering across surfaces.
-    const uint display = 7u * GridProbeCount + (base / 7u) * 6u + lane;
+    const uint display = DisplayBase(base) + lane;
     float3 filtered = irradiance;
     uint age = 1u;
 #ifdef DDGI_HISTORY
@@ -398,8 +398,7 @@ float4 main(float4 screen : SV_POSITION) : SV_Target
 #ifdef DDGI_FORWARD_GRID
     // Allow half a cell for rounding the grid centre. All eight corners
     // are resident up to seven horizontal or three vertical cell widths.
-    const float3 gridDelta = abs(biased - GridCentre()) / BaseSpacing;
-    const float fade = smoothstep(5.8f, 7.0f, max(max(gridDelta.x, gridDelta.z), gridDelta.y * (7.0f/3.0f)));
+    const float fade = smoothstep(5.8f, 7.0f, GridReach(biased - GridCentre()));
 #else
     const float fade = ScCacheWeight(ScProbeDistance(world - cameraPositionWS.xyz), scProbeReach);
 #endif

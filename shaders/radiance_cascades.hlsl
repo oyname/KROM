@@ -2520,13 +2520,16 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         // original tap order, clamping, depth tests and exponential weights.
         [loop] for (uint row = 0u; row < 4u; ++row)
         [unroll] for (uint col = 0u; col < 4u; ++col)
-        {
-            const int2 q = clamp(base + int2(col, row) - 1, int2(0, 0), last);
 #else
         [loop] for (i = 0u; i < 16u; ++i)
-        {
-            const int2 q = clamp(base + int2(i & 3u, i >> 2u) - 1, int2(0, 0), last);
 #endif
+        {
+#ifdef RC_EDGE_ROWS
+            const int2 offset = int2(col, row);
+#else
+            const int2 offset = int2(i & 3u, i >> 2u);
+#endif
+            const int2 q = clamp(base + offset - 1, int2(0, 0), last);
             const float4 t = tHalf.Load(int3(q, 0));
             if (t.a == 0.0f)
                 continue;

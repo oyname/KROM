@@ -1,8 +1,16 @@
 # Surface Cache mit Radiance Cascades
 
+## Qualitätsreferenz für die Vulkan-Vorschau
+
+Die visuell bestätigte Einstellung verwendet Radiance Cascades, GI High, 0,25 m Probe-Abstand und ausgeschaltetes GI Fast. Die Strahlenbündelung gilt nur für sichtbare Zellen. Die folgenden Messungen mit GI Fast beschreiben einen früheren Versuch und belegen keinen FPS-Gewinn für diese Qualitätsreferenz.
+
+Mit `-DKROM_VULKAN_GROUP_CELL_RAYS=ON` bleibt die Bündelung im jeweiligen Vulkan-Build über Neustarts aktiv. Bei einer neuen CMake-Konfiguration ist die Option standardmäßig aus. `KROM_SC_GROUP_RAYS=0` oder `1` überschreibt die Build-Einstellung für den jeweiligen Prozess. Der DirectX-11-Build übernimmt die Vulkan-Voreinstellung nicht.
+
+Die Strahlzuordnung liegt in `shaders/surface_cache_rays.hlsl`. Beim Aufräumen wurden 36 Vulkan-Varianten von Surface Cache, RC und DDGI mit DXC kompiliert und mit spirv-val geprüft. Ihre Binärdateien waren vor und nach der Umstrukturierung identisch.
+
 ## Was die Messung zeigt
 
-In Level 3 mit 500 Autos, 500 Drachen und Modus 2 beschleunigt das Bündeln von Zellstrahlen den GPU-Pass `SurfaceCacheRayTrace`. Vor dem Editorstart lässt sich die Testvariante mit `KROM_SC_GROUP_RAYS=1` einschalten. Ohne diese Variable gilt der bisherige Pfad. Der Schalter betrifft das Surface-Cache-Add-on und damit auch andere GI-Verfahren, die es verwenden.
+In Level 3 mit 500 Autos, 500 Drachen und Modus 2 beschleunigt das Bündeln von Zellstrahlen den GPU-Pass `SurfaceCacheRayTrace`. Vor dem Editorstart lässt sich die Testvariante mit `KROM_SC_GROUP_RAYS=1` einschalten. Ohne diese Variable gilt die Build-Einstellung. Der Schalter betrifft das Surface-Cache-Add-on und damit auch andere GI-Verfahren, die es verwenden.
 
 Bei aktiviertem GI Fast werden von den eingestellten 128.000 Strahlen 64.000 pro Bild eingeplant. 8.000 dienen der Erkundung, 56.000 der Beleuchtung. Bei allen 38 Stichproben waren 55.563 für sichtbare und 437 für zuvor getroffene Zellen vorgesehen. Die gelesenen Zähler meldeten keine abgelehnten Zellen, Verdrängungen oder abgebrochenen Suchketten. Sie werden alle 16 Bilder aktualisiert. Der Erkundungsanteil ist aus dem Shaderbudget berechnet.
 

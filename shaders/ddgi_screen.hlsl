@@ -13,8 +13,7 @@ float3 DdgiHitCache(float3 world, float3 n, float3 indirect, uint samples)
     const float missing = 1.0f - smoothstep(0.0f, SC_CONFIDENT_SAMPLES, float(samples));
     [branch] if (missing <= 0.0f) return indirect;
     const float3 biased = world + (0.25f / DDGI_DENSITY) * n;
-    const float3 grid = abs(biased - GridCentre()) / BaseSpacing;
-    const float reach = max(max(grid.x, grid.z), grid.y * (7.0f / 3.0f));
+    const float reach = GridReach(biased - GridCentre());
     [branch] if (reach >= 7.0f) return indirect;
     const float3 coord = (biased - Offset) / Spacing;
     const int3 corner = int3(floor(coord));
