@@ -260,6 +260,9 @@ bool CompileHlslToSpirvWithDxc(const assets::ShaderAsset& asset,
         }
     }
 
+    // Wave operations require SPIR-V 1.3. Keep the existing environment
+    // for shaders that do not explicitly opt into subgroup instructions.
+    const bool waves = bundle.preprocessedSource.find("#define KROM_SPIRV_WAVES 1") != std::string::npos;
     const std::string entryPoint    = asset.entryPoint.empty() ? "main" : asset.entryPoint;
     const std::string targetProfile = GetHlslTargetProfile(asset.stage,
                                                            assets::ShaderTargetProfile::DirectX12_SM6);
@@ -297,6 +300,8 @@ bool CompileHlslToSpirvWithDxc(const assets::ShaderAsset& asset,
         args.push_back(L"-fspv-target-env=vulkan1.2");
         args.push_back(L"-fspv-extension=SPV_EXT_mesh_shader");
     }
+    else if (waves)
+        args.push_back(L"-fspv-target-env=vulkan1.1");
     args.push_back(L"-fvk-use-dx-layout");
 args.push_back(L"-fvk-b-shift"); args.push_back(cbShiftW.c_str());  args.push_back(spaceW.c_str());
     args.push_back(L"-fvk-t-shift"); args.push_back(srvShiftW.c_str()); args.push_back(spaceW.c_str());
@@ -345,6 +350,8 @@ args.push_back(L"-fvk-b-shift"); args.push_back(cbShiftW.c_str());  args.push_ba
     }
     if (asset.stage == assets::ShaderStage::Task || asset.stage == assets::ShaderStage::Mesh)
         arguments.insert(arguments.end(), { "-fspv-target-env=vulkan1.2", "-fspv-extension=SPV_EXT_mesh_shader" });
+    else if (waves)
+        arguments.push_back("-fspv-target-env=vulkan1.1");
     arguments.push_back(PathToUtf8(srcPath));
 
     const intptr_t rc = RunTool(toolPath, arguments);

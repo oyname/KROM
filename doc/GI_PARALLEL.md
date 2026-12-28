@@ -146,3 +146,144 @@ bestehen. Eine Freigabe steht aus. Es fehlen insbesondere Bildfolgen unter
 DirectX 11, für die übrigen Gruppengrößen und auf großen gleichmäßigen
 Bodenflächen. DXC-Kompilierung für DXIL deckt den FXC-Pfad unter DX11
 nicht ab. Alle neuen Optionen behalten deshalb die bisherigen Standardwerte.
+
+## Nachmessung ohne Blender
+
+In drei abwechselnden Durchläufen ohne Blender lag die bisherige Referenz
+(1 / 64) bei 1,549 / 1,544 / 1,546 ms für die GI. Die Variante mit 64
+Threads für die Lichtauswahl und 128 für die Bins erreichte 1,535 / 1,529 /
+1,530 ms. Das ergibt rund 1,1 % weniger Zeit im Median. Der frühere große
+Abstand unter konkurrierender Last ließ sich nicht wiederholen.
+
+## Sechs weitere Versuche
+
+Die folgenden Optionen sind standardmäßig aus. Jeweils vor dem Start auf
+`1` setzen. Die folgenden Messungen verwenden die vorherige Konfiguration
+mit 8×8, 8×8, 128 und 64 aus Commit `237b3ac` und die drei ursprünglichen
+Optionen. Die Messwerte gelten für die GTX 1660 SUPER in Room 2 bei
+960 × 540 unter Vulkan.
+
+| Variable | Funktion und Grenzen |
+|---|---|
+| `KROM_RC_COMPACT` | Ein zusätzlicher Pass sammelt aktive Texel einschließlich der reinen Lichtproben. Trace liest die Liste per DispatchIndirect. Die Reihenfolge der atomaren Zuteilung kann sich ändern. |
+| `KROM_RC_SPARSE` | Spezialisiert Trace für die platzsparenden Strahlendaten. Die kompakte Liste enthält diese Spezialisierung bereits. |
+| `KROM_RC_LOW_STORAGE` | Ersetzt das lokale Array mit 64 Gewichten je Thread durch eine zweite Auswertung bis zum ausgewählten Licht. |
+| `KROM_RC_SHARED_GUIDE` | Verwendet die bereits gemeinsam geladenen Richtungen und Lichtwerte für das Lernen der adaptiven Hemisphäre. |
+| `KROM_RC_WAVES` | Verwendet bei `KROM_RC_SELECT_THREADS=64` und Vulkan mit arithmetischen Subgruppenoperationen zwei Wave-Maxima vor den atomaren Aktualisierungen. DX11 behält den bisherigen Pfad. |
+| `KROM_RC_ASYNC_CLEAR` | Verschiebt nur das Leeren der Tabellen auf die zweite Queue derselben Vulkan-Grafikfamilie. Ohne zweite Queue oder bei vorheriger Puffernutzung bleibt der Dispatch inline. |
+
+Die Strahlenliste wächst rückwärts vom Ende des freien Bereichs bis zu den
+Strahlendaten. Je Texel passen zwölf Wörter für die Daten und ein Index in
+den vorhandenen Speicher. Hinzu kommen ein Zähler und zwölf Bytes im
+indirekten Argumentpuffer. Über der Kapazität oder ohne indirekte Dispatches
+bleibt der normale Trace aktiv. Die LOD-Auswahl, der Strahlenumfang und
+die zeitliche Gewichtung bleiben gleich. `tests/gi_ray_list.py` prüft für
+32, 64 und 128 Threads auch leere Listen, Restgruppen, die beiden Grenzen
+und die genau einmalige Verarbeitung der aktiven Texel.
+
+Beim asynchronen Leeren signalisiert die Grafik-Queue nach den vorherigen
+Arbeiten ein Semaphor. Die zweite Queue wartet darauf, führt Clear aus und
+signalisiert den Abschluss. Die Grafik-Queue wartet in der Compute-Stufe.
+Beide Command Buffer gehören zum selben Frame-Pool und werden über die
+Grafik-Fence freigegeben. Der Clear-Zeitstempel der Grafik-Queue erfasst
+dann nur noch das Aufzeichnen der Zeitmarken auf dieser Queue. Für diesen
+Vergleich zählt die Bildzeit. Ob tatsächlich gleichzeitig gerechnet wird,
+hängt vom Treiber ab.
+
+### Einzelmessungen
+
+Mit `KROM_RC_PROFILE=1` ergaben sich folgende Mediane aus jeweils 477
+GPU-Zeitstempelsätzen. Die Messungen testen jeweils den angegebenen
+Schritt. Für den gemeinsamen Speicher war die adaptive Hemisphäre in
+beiden Läufen aktiv.
+
+| Schritt | Referenz | Versuch |
+|---|---:|---:|
+| TraceOpaque mit Listenaufbau | 229,57 µs | 19,49 + 178,46 µs |
+| TraceOpaque nur mit Spezialisierung | 229,57 µs | 228,00 µs |
+| TraceOpaque mit neu berechneten Gewichten | 229,57 µs | 232,38 µs |
+| Irradiance mit adaptiver Hemisphäre | 76,86 µs | 77,06 µs |
+| EmitterSelect, erste Stufe mit Wave-Operationen | 3,94 µs | 3,90 µs |
+
+Der native Vulkan-Vergleich der Wave-Auswahl mit der seriellen Variante
+ergab identische Ergebnisse für alle 297 Histogramme. DXC benötigt dafür
+mindestens das Vulkan-1.1-Ziel. Nur Shader mit expliziter Markierung
+verwenden dieses Ziel. Der erste Kombinationslauf mit einem Shaderfehler
+wurde verworfen und nach der Korrektur neu ausgeführt.
+
+### Zeit ohne Detailprofilierung
+
+| Variante | Läufe | GI Median | GI P95 | Bildzeit Median | Bildzeit P95 |
+|---|---:|---:|---:|---:|---:|
+| Referenz | 3 | 1,539 ms | 1,820 ms | 5,081 ms | 9,548 ms |
+| Kompakte Liste | 3 | 1,507 ms | 1,774 ms | 5,049 ms | 9,956 ms |
+| Zweite Queue | 1 | 1,660 ms | 1,871 ms | 5,346 ms | 10,349 ms |
+| Liste und zweite Queue | 1 | 1,624 ms | 1,907 ms | 5,316 ms | 10,409 ms |
+| Alle sechs Optionen | 1 | 1,614 ms | 1,801 ms | 5,295 ms | 10,501 ms |
+
+Die GI-Spalten summieren die mit Grafik-Zeitstempeln gemessenen
+GI-Pässe pro Bild. Die Arbeit der zweiten Queue ist darin nur indirekt
+über Wartezeiten enthalten. Die Bildzeiten stammen aus den Abständen von
+480 aufeinanderfolgenden Zeitwerten aus `timing.csv`. Bei drei Durchläufen
+steht in jeder Spalte der Median der drei jeweiligen Kennwerte.
+
+Ein Referenzlauf fiel mit 2,231 ms GI-Zeit auf, die übrigen beiden
+lagen bei 1,539 und 1,529 ms. Die drei Listenläufe ergaben 1,518 / 1,507 /
+1,507 ms. Die rund 2 % Verbesserung des GI-Medians bedeuten keine
+gleichmäßigeren FPS. Das P95 der gesamten Bildzeit war mit Liste höher.
+Die zweite Queue erhöhte in dieser Szene den Aufwand. Für einen
+generellen Einsatz gibt es auf dieser GPU keine Empfehlung.
+
+### Register und Bildstabilität
+
+`KROM_VK_PIPELINE_STATS=1` erfasst nun auch Compute-Pipelines.
+Der Treiber meldet für TraceOpaque mit und ohne Gewichtsarray 80 Register.
+Damit ist keine Reduktion des Registerdrucks belegt. Bei 16 384
+synthetischen Stichproben wählte die Neuberechnung immer dasselbe Licht.
+Bei 3 525 Wahrscheinlichkeiten unterschieden sich die letzten Bits,
+die größte absolute Differenz lag bei 1,79 × 10⁻⁷.
+
+Je 480 Vulkan-Bilder nach 360 Aufwärmbildern wurden zeitlich abgeglichen.
+Die zweite Szene ist eine Kopie von Room 2 mit gleichmäßigen weißen
+Materialien an Boden und Wand sowie aktivierter adaptiver Hemisphäre.
+Die Tabelle zeigt die mittlere absolute RGB-Abweichung in Stufen von 0 bis
+255 gegenüber der jeweiligen Referenz. Jede Spalte umfasst 120 Bilder.
+
+| Szene und Variante | Ruhe | Fahrt | Stopp | Bewegter Würfel |
+|---|---:|---:|---:|---:|
+| Room 2, Liste | 0,342 | 0,239 | 0,261 | 0,310 |
+| Room 2, alle | 0,224 | 0,183 | 0,214 | 0,307 |
+| Gleichmäßige Flächen, Liste | 0,731 | 0,673 | 0,584 | 0,289 |
+| Gleichmäßige Flächen, alle | 0,334 | 0,253 | 0,204 | 0,215 |
+
+Im Bodenausschnitt schwankten einzelne Kanäle in Ruhe und nach dem Stopp
+bei allen sechs Sequenzen um höchstens eine Stufe zwischen zwei Bildern.
+Die weiche Schattenkante in Room 2 zeigte weiterhin einzelne Sprünge von
+78 Stufen in Ruhe und 62 nach dem Stopp, mit Liste einmal bis 79 in Ruhe.
+In der hellen Testkopie lagen diese Maxima bei 56 und 41 Stufen.
+
+Eine Wiederholung der hellen Referenz ergab 0,211 / 0,196 / 0,265 / 0,290
+Stufen Abweichung. Im Messfeld des hellen Bodens lag die mittlere Helligkeit
+in Ruhe bei 73,23 und 73,53 in den Referenzen, bei 75,47 mit Liste und
+73,96 mit allen Optionen. Die Abweichung der Liste übersteigt damit die
+beobachtete Streuung der Referenzen. Eine mögliche Ursache ist die geänderte
+Vergabereihenfolge der Stichproben. Die Ursache ist noch nicht gesichert.
+Alle Varianten bleiben aus. Für DX11 fehlen FXC- und Bildtests, für höhere
+Auflösungen und die übrigen Einzelvarianten fehlen Bildfolgen.
+
+### Vulkan-Validierung
+
+Der Vergleich mit der Khronos-Schicht 1.3.204 meldete bei aktiviertem
+`KROM_OPT_RC_OVERLAP` mit und ohne die sechs neuen Optionen je 2 571
+Lese- nach Schreibzugriffen und 857 Schreib- nach Lesezugriffen an
+Bindung 49. Die gepaarten Dispatches verwenden getrennte Wortbereiche
+desselben Puffers. Die Validierung sieht den gesamten gebundenen Bereich.
+Mit deaktiviertem Overlap und allen sechs neuen Optionen einschließlich
+der zweiten Queue traten keine Synchronisationsmeldungen auf. Overlap
+bleibt ein separater, standardmäßig deaktivierter Versuch.
+
+Die Validierung meldet auch in der Referenz eine Abweichung zwischen
+RGBA- und BGRA-Format beim Zeichnen. Die lokale ältere Schicht erkennt
+die EXT-Mesh-Strukturen nicht. Die Kontrollläufe verwendeten daher
+`KROM_DISABLE_MESH_SHADER=1`. Die Formatmeldung blieb bestehen. Eine
+vollständig fehlerfreie Vulkan-Validierung steht aus.

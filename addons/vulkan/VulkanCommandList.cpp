@@ -348,6 +348,8 @@ VulkanCommandList::~VulkanCommandList()
         m_retiredDescriptorSets.clear();
         for (FrameContext& frame : m_frames)
         {
+            if (frame.priorGraphics) m_device->DeferDestroySemaphore(frame.priorGraphics, retireFence);
+            if (frame.initialized) m_device->DeferDestroySemaphore(frame.initialized, retireFence);
             if (frame.commandPool)
                 m_device->DeferDestroyCommandPool(frame.commandPool, retireFence);
         }
@@ -779,6 +781,7 @@ void VulkanCommandList::Begin()
 
     auto& frame = GetCurrentFrameContext();
     vkResetCommandPool(m_device->GetVkDevice(), frame.commandPool, 0u);
+    frame.earlyRecorded = false;
     FreeRetiredDescriptorSets();
     RetireUnusedDescriptorSets();
     frame.descriptorArena.lastCompletedFenceValue = m_device->GetCompletedFenceValue();
@@ -1843,6 +1846,55 @@ void VulkanCommandList::DrawIndexedIndirect(BufferHandle args, uint64_t byteOffs
     m_draws += drawCount;
 }
 
+bool VulkanCommandList::CanInitialize(BufferHandle first, BufferHandle second) const
+{
+    return m_queueType == QueueType::Graphics && m_recording && m_device->EarlyComputeQueue() &&
+           !GetCurrentFrameContext().earlyRecorded &&
+           std::find(m_touchedBuffers.begin(), m_touchedBuffers.end(), first) == m_touchedBuffers.end() &&
+           std::find(m_touchedBuffers.begin(), m_touchedBuffers.end(), second) == m_touchedBuffers.end();
+}
+
+bool VulkanCommandList::TryInitialize(uint32_t groups)
+{
+    auto& frame = GetCurrentFrameContext();
+    const auto* pipeline = m_resources->pipelines.Get(m_currentPipeline);
+    if (!pipeline || pipeline->pipelineClass != PipelineClass::Compute || frame.earlyRecorded)
+        return false;
+    const auto device = m_device->GetVkDevice();
+    VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    if (!frame.priorGraphics && vkCreateSemaphore(device, &si, nullptr, &frame.priorGraphics) != VK_SUCCESS)
+        return false;
+    if (!frame.initialized && vkCreateSemaphore(device, &si, nullptr, &frame.initialized) != VK_SUCCESS)
+        return false;
+    if (!frame.early)
+    {
+        VkCommandBufferAllocateInfo ai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+        ai.commandPool = frame.commandPool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1u;
+        if (vkAllocateCommandBuffers(device, &ai, &frame.early) != VK_SUCCESS) return false;
+    }
+    FlushDescriptors();
+    if (!frame.hasBoundDescriptorSet || frame.lastBoundDescriptorBindPoint != VK_PIPELINE_BIND_POINT_COMPUTE)
+        return false;
+    VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(frame.early, &begin) != VK_SUCCESS) return false;
+    vkCmdBindPipeline(frame.early, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
+    vkCmdBindDescriptorSets(frame.early, VK_PIPELINE_BIND_POINT_COMPUTE, frame.lastBoundPipelineLayout,
+                             0u, 1u, &frame.lastBoundDescriptorSet, frame.lastBoundDynamicOffsetCount,
+                             frame.lastBoundDynamicOffsets.data());
+    vkCmdDispatch(frame.early, groups, 1u, 1u);
+    // Also cover the inline fallback if the second queue cannot submit.
+    VkMemoryBarrier publish{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    publish.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    publish.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(frame.early, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0u, 1u, &publish, 0u, nullptr, 0u, nullptr);
+    frame.earlyRecorded = vkEndCommandBuffer(frame.early) == VK_SUCCESS;
+    return frame.earlyRecorded;
+}
+
 void VulkanCommandList::Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
 {
     const auto* entry = m_resources->pipelines.Get(m_currentPipeline);
@@ -2297,6 +2349,44 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
             signalSemaphores.push_back(queueSignalSemaphore);
     }
 
+    // Use a second queue of the same family. The previous graphics work
+    // releases the buffers, then graphics can start its raster stages while
+    // initialization runs. The frame fence covers both command buffers.
+    VkCommandBuffer fallback[] = { frame.early, commands[0], commands[1] };
+    if (frame.earlyRecorded)
+    {
+        VkSubmitInfo release{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        release.signalSemaphoreCount = 1;
+        release.pSignalSemaphores = &frame.priorGraphics;
+        const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        VkSubmitInfo init{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        init.waitSemaphoreCount = init.signalSemaphoreCount = init.commandBufferCount = 1;
+        init.pWaitSemaphores = &frame.priorGraphics;
+        init.pWaitDstStageMask = &stage;
+        init.pCommandBuffers = &frame.early;
+        init.pSignalSemaphores = &frame.initialized;
+        const auto released = m_device->TrackResult(vkQueueSubmit(submitQueue, 1, &release, VK_NULL_HANDLE));
+        if (released != VK_SUCCESS) {
+            Debug::LogError("VulkanCommandList: early release failed (%d)", int(released));
+            return;
+        }
+        const auto result = m_device->TrackResult(vkQueueSubmit(m_device->EarlyComputeQueue(), 1, &init, VK_NULL_HANDLE));
+        if (result != VK_SUCCESS)
+        {
+            Debug::LogWarning("VulkanCommandList: using inline initialization (%d)", int(result));
+            submit.pCommandBuffers = fallback;
+            ++submit.commandBufferCount;
+        }
+        else
+        {
+            static const bool logged = [] { Debug::Log("Vulkan: early compute submitted on queue 1"); return true; }();
+            (void)logged;
+            m_device->GetTimeline().Event("earlyComputeSubmit");
+        }
+        waitSemaphores.push_back(result == VK_SUCCESS ? frame.initialized : frame.priorGraphics);
+        waitStages.push_back(stage);
+    }
+
     if (!waitSemaphores.empty())
     {
         submit.waitSemaphoreCount = static_cast<uint32_t>(waitSemaphores.size());
@@ -2335,6 +2425,13 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
             const auto submitEnd = std::chrono::steady_clock::now();
             m_device->AddBackendQueueSubmitTime(
                 std::chrono::duration<float, std::milli>(submitEnd - submitStart).count());
+        }
+        if (frame.earlyRecorded && !m_device->IsDeviceLost())
+        {
+            vkDeviceWaitIdle(m_device->GetVkDevice());
+            vkDestroySemaphore(m_device->GetVkDevice(), frame.initialized, nullptr);
+            vkDestroySemaphore(m_device->GetVkDevice(), frame.priorGraphics, nullptr);
+            frame.initialized = frame.priorGraphics = VK_NULL_HANDLE;
         }
         Debug::LogError("VulkanCommandList: vkQueueSubmit failed (%d)", static_cast<int>(result));
         return;

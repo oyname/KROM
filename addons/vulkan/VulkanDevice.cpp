@@ -624,6 +624,15 @@ namespace engine::renderer::vulkan {
         m_maxStorageBufferRange = deviceProps.limits.maxStorageBufferRange;
         m_maxPerStageStorageBuffers = deviceProps.limits.maxPerStageDescriptorStorageBuffers;
         m_maxSetStorageBuffers = deviceProps.limits.maxDescriptorSetStorageBuffers;
+        VkPhysicalDeviceSubgroupProperties subgroup{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES };
+        VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        properties.pNext = &subgroup;
+        vkGetPhysicalDeviceProperties2(m_physicalDevice, &properties);
+        m_waveArithmetic = (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                           (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT);
+        const char* early = std::getenv("KROM_RC_ASYNC_CLEAR");
+        m_requestEarlyQueue = early && std::string_view(early) == "1" && m_graphicsQueueFamily < familyCount &&
+            families[m_graphicsQueueFamily].queueCount >= 2 && (families[m_graphicsQueueFamily].queueFlags & VK_QUEUE_COMPUTE_BIT);
         m_timestampSupported = (m_graphicsQueueFamily < familyCount)
             && (families[m_graphicsQueueFamily].timestampValidBits > 0u);
         const auto familyBits = [&](uint32_t family) { return family < familyCount ? families[family].timestampValidBits : 0u; };
@@ -636,7 +645,7 @@ namespace engine::renderer::vulkan {
 
     bool VulkanDevice::CreateLogicalDevice(const DeviceDesc&)
     {
-        const float priority = 1.0f;
+        const float priority[] = {1.0f, 1.0f};
         std::vector<uint32_t> uniqueFamilies;
         uniqueFamilies.push_back(m_graphicsQueueFamily);
         if (m_computeQueueFamily != m_graphicsQueueFamily)
@@ -650,8 +659,8 @@ namespace engine::renderer::vulkan {
         {
             VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
             qci.queueFamilyIndex = familyIndex;
-            qci.queueCount = 1u;
-            qci.pQueuePriorities = &priority;
+            qci.queueCount = familyIndex == m_graphicsQueueFamily && m_requestEarlyQueue ? 2u : 1u;
+            qci.pQueuePriorities = priority;
             queueInfos.push_back(qci);
         }
 
@@ -849,6 +858,9 @@ namespace engine::renderer::vulkan {
         if (!m_maxMeshTaskGroups)
             Debug::Log("Vulkan mesh shaders disabled or unsupported. Using indexed draws.");
         vkGetDeviceQueue(m_device, m_graphicsQueueFamily, 0u, &m_graphicsQueue);
+        m_earlyQueue = VK_NULL_HANDLE;
+        if (m_requestEarlyQueue)
+            vkGetDeviceQueue(m_device, m_graphicsQueueFamily, 1u, &m_earlyQueue);
         vkGetDeviceQueue(m_device, m_computeQueueFamily, 0u, &m_computeQueue);
         vkGetDeviceQueue(m_device, m_transferQueueFamily, 0u, &m_transferQueue);
         if (m_presentWaitSupported)
@@ -1077,6 +1089,7 @@ namespace engine::renderer::vulkan {
             m_device = VK_NULL_HANDLE;
             m_instance = VK_NULL_HANDLE;
             m_physicalDevice = VK_NULL_HANDLE;
+            m_earlyQueue = VK_NULL_HANDLE;
             m_graphicsQueue = VK_NULL_HANDLE;
             m_computeQueue = VK_NULL_HANDLE;
             m_transferQueue = VK_NULL_HANDLE;
@@ -1435,6 +1448,7 @@ namespace engine::renderer::vulkan {
         m_device = VK_NULL_HANDLE;
         m_instance = VK_NULL_HANDLE;
         m_physicalDevice = VK_NULL_HANDLE;
+        m_earlyQueue = VK_NULL_HANDLE;
         m_graphicsQueue = VK_NULL_HANDLE;
         m_debugMessenger = VK_NULL_HANDLE;
         m_activeSwapchain = nullptr;
@@ -1525,6 +1539,7 @@ namespace engine::renderer::vulkan {
         m_device = VK_NULL_HANDLE;
         m_instance = VK_NULL_HANDLE;
         m_physicalDevice = VK_NULL_HANDLE;
+        m_earlyQueue = VK_NULL_HANDLE;
         m_graphicsQueue = VK_NULL_HANDLE;
         m_debugMessenger = VK_NULL_HANDLE;
         m_activeSwapchain = nullptr;
@@ -2679,6 +2694,8 @@ namespace engine::renderer::vulkan {
             VkComputePipelineCreateInfo ci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
             ci.stage = computeStage;
             ci.layout = m_pipelineLayout;
+            if (m_pipelineStatsEnabled)
+                ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
 
             SyncPipelineCacheFile();
             const auto createStart = std::chrono::steady_clock::now();
@@ -2692,6 +2709,7 @@ namespace engine::renderer::vulkan {
             ++m_pipelinesCreated;
             ++m_pipelineCacheSessionPipelines;
             m_pipelineCacheDirty = true;
+            LogPipelineStatistics(entry.pipeline, desc.debugName.c_str());
 
             return m_resources.pipelines.Add(entry);
         }

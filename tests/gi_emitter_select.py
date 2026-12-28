@@ -59,5 +59,52 @@ RWStructuredBuffer<uint> gWork : register(u0);
     print(len(histograms), "histograms matched")
 
 
+def check_weights():
+    # Probe every list length and both ends of the sample interval. The
+    # zero-emission first light exercises the zero-total fallback too.
+    shader = "radiance_cascades.hlsl"
+    source = """
+struct RcEmitter { float3 centre, emission; float area; };
+static const uint RC_MAX_EMITTERS = 64;
+RcEmitter RcLoadEmitter(uint i)
+{
+    RcEmitter e;
+    e.centre = float3(i % 5, i % 11, i % 17);
+    e.emission = float3(i % 3, i % 7, i % 5);
+    e.area = 0.005f * (i + 1);
+    return e;
+}
+""" + block(shader, "float RcEmitterPower(", "// Bound each weight") + """
+RWStructuredBuffer<uint2> output : register(u0);
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    uint emitters = 1u + id.x % 64u;
+    float3 ao = float3(id.x % 5u, id.x % 17u, id.x % 7u);
+    float4 aim = (id.x / 64u) / 255.0f;
+    uint chosen;
+    float chance;
+""" + block(shader, "#ifdef RC_LOW_STORAGE", "            }\n            const RcEmitter em = RcLoadEmitter(chosen);") + """
+    output[id.x] = uint2(chosen, asuint(chance));
+}
+"""
+    results = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "weights.hlsl"
+        binary = path.with_suffix(".spv")
+        path.write_text(source)
+        for flags in ([], ["-DRC_LOW_STORAGE"]):
+            subprocess.run(["dxc", "-spirv", "-T", "cs_6_0", "-E", "main", *flags, path, "-Fo", binary], check=True)
+            subprocess.run(["spirv-val", binary], check=True)
+            out = compute_with_buffers({}, {0: 64*256*8}, binary.read_bytes(), n=256)
+            results.append(list(struct.iter_unpack("<If", out[0])))
+    # Arithmetic can round differently when the intermediate array disappears.
+    for original, recomputed in zip(*results):
+        assert original[0] == recomputed[0]
+        assert abs(original[1] - recomputed[1]) <= 1e-6
+    print(len(results[0]), "emitter choices matched")
+
+
 if __name__ == "__main__":
     check()
+    check_weights()

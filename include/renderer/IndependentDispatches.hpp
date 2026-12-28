@@ -1,6 +1,27 @@
 #pragma once
+#include "core/Types.hpp"
 
 namespace engine::renderer {
+
+// Only for a write-only initialization kernel. The named buffers must be
+// private to the graphics queue and have no earlier use in this recording.
+// All consumers in this submission must be downstream of a compute dispatch.
+class EarlyCompute
+{
+public:
+    virtual bool CanInitialize(BufferHandle first, BufferHandle second) const = 0;
+    virtual bool TryInitialize(uint32_t groups) = 0;
+protected:
+    virtual ~EarlyCompute() = default;
+};
+
+class ComputeWaveSupport
+{
+public:
+    virtual bool HasWaveArithmetic() const = 0;
+protected:
+    virtual ~ComputeWaveSupport() = default;
+};
 
 // Optional command-list capability. Only pipeline/descriptor binds and independent
 // compute dispatches belong inside a group. No dispatch may consume another's
