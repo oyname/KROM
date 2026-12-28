@@ -747,7 +747,12 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.levelDistance = std::max(s.levelDistance, 0.1f);
     c.rayLength = std::max(s.rayLength, 0.0f);
     if (s.apply && ExternalGatherActive(res))
-        c.probeReach = res.SelectedGather()->ProbeReach();
+    {
+        const auto* gather = res.SelectedGather();
+        c.probeReach = gather->ProbeReach();
+        // Keep at least two thirds for the surface cache, including on low presets.
+        c.rayBudget -= std::min(c.rayBudget / 3u, gather->AuxiliaryCacheRays());
+    }
     c.maxRaysPerCell = std::max(s.maxRaysPerCell, 1u);
     c.viewportWidth = width;
     c.viewportHeight = height;
@@ -1588,7 +1593,7 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
         if (ExternalGatherActive(*m_resources))
             m_resources->SelectedGather()->BuildGather(ctx, resolveToken);
         else if (m_resources->settings.finalGather)
-            BuildGatherPass(ctx, resolveToken);
+            BuildScreenProbeGather(ctx, resolveToken, m_resources);
         else
             BuildApplyPass(ctx, resolveToken);
     }
@@ -1682,7 +1687,8 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
 // The three passes that need textures of the last frame run before the render
 // pass of the graph opens, into targets of the add-on; the graph pass itself
 // writes the GI texture of the opaque pass from the result.
-void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const std::string& resolveToken) const
+void BuildScreenProbeGather(const PassBuildContext& ctx, const std::string& resolveToken,
+                            std::shared_ptr<SurfaceCacheGpuResources> res, PrepareRayCache prepare)
 {
     const uint32_t w = std::max(ctx.frame.viewportWidth, 1u);
     const uint32_t h = std::max(ctx.frame.viewportHeight, 1u);
@@ -1705,10 +1711,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
     ctx.recipe.passes.push_back(std::move(pass));
     ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheGiResource), engine::renderer::bindings::surface_cache::kIrradianceTexture });
 
-    auto res = m_resources;
     auto bindings = ctx.frame.runtimeBindings;
     ctx.callbacks.Register(std::string(kExecPrefix) + "gather",
-        [res, bindings, w, h, msaa](const rendergraph::RGExecContext& ec)
+        [res, bindings, w, h, msaa, prepare](const rendergraph::RGExecContext& ec)
         {
             if (!ec.cmd || !ec.device || !res || !res->programsReady || !bindings ||
                 !bindings->resources.perFrameCB.IsValid())
@@ -1724,7 +1729,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             if (!depth.IsValid() || !EnsureViewTargets(device, view, w, h, ProbeSpacingOf(res->settings)))
                 return;
             const uint32_t variant = msaa ? 1u : 0u;
-            const PipelineHandle raysPipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherRays * 2u + variant];
+            const auto rayCache = prepare ? prepare(ec) : ScreenProbeRayCache{};
+            const PipelineHandle raysPipeline = rayCache.Valid() ? rayCache.pipeline :
+                res->gatherPipelines[SurfaceCacheGpuResources::kGatherRays * 2u + variant];
             const PipelineHandle compositePipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherComposite * 2u + variant];
             const PipelineHandle generatePipeline = res->gatherGeneratePipelines[variant];
             const PipelineHandle placePipeline = res->gatherPlacePipelines[variant];
@@ -1808,6 +1815,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.SetShaderResource(kTileListsSlot, view.probeTileLists, ShaderStageMask::Fragment);
                 if (trace)
                 {
+                    if (rayCache.Valid())
+                        cmd.SetShaderResource(4u, rayCache.field, ShaderStageMask::Fragment);
                     const SurfaceCacheGrid& g = world.grid;
                     scene_bvh::BindSceneBvh(cmd, world.scene->GiGpu(), ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kMaterialsSlot, res->materials.buffer, ShaderStageMask::Fragment);
@@ -1823,6 +1832,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                     cmd.SetShaderResource(bufferSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 cmd.SetShaderResource(kAdaptiveSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 cmd.SetShaderResource(kTileListsSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
+                if (trace && rayCache.Valid())
+                    cmd.SetShaderResource(4u, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 if (trace)
                     for (uint32_t slot : { 0u, 1u, 2u, 3u, kMaterialsSlot, kApplyKeysSlot, kApplyCellASlot, kApplyCellBSlot, kApplyAccumSlot })
                         cmd.SetShaderResource(slot, BufferHandle::Invalid(), ShaderStageMask::Fragment);

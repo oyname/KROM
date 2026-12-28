@@ -12,10 +12,25 @@
 #include "renderer/ShaderRuntime.hpp"
 #include "rendergraph/CompiledFrame.hpp"
 #include "rendergraph/RenderGraph.hpp"
+#include <functional>
 #include <string>
 #include <string_view>
 
 namespace engine::renderer::addons::surface_cache {
+
+// A provider may supply a cache for ray hits while retaining the native
+// screen probe placement, tracing, filtering and temporal reconstruction.
+// The callback updates its buffer before the trace pass. An invalid pair
+// falls back to the standard ray shader for this frame.
+struct ScreenProbeRayCache
+{
+    PipelineHandle pipeline{};
+    BufferHandle field{}; // structured buffer t4 in the ray shader
+    bool Valid() const { return pipeline.IsValid() && field.IsValid(); }
+};
+using PrepareRayCache = std::function<ScreenProbeRayCache(const rendergraph::RGExecContext&)>;
+void BuildScreenProbeGather(const PassBuildContext& ctx, const std::string& resolveToken,
+                            std::shared_ptr<SurfaceCacheGpuResources> res, PrepareRayCache prepare = {});
 
 class ISurfaceCacheGather
 {
@@ -26,6 +41,8 @@ public:
     // Between frames. Allocate lazily when selected, release on deselection.
     virtual void SetEnabled(bool) {}
     virtual void ResetHistory() {}
+    // Average primary rays spent by a supplementary cache per steady-state frame.
+    [[nodiscard]] virtual uint32_t AuxiliaryCacheRays() const noexcept { return 0u; }
     // Extent of the last probe level. Zero leaves the bounded cache unchanged.
     [[nodiscard]] virtual float ProbeReach() const noexcept { return 0.0f; }
     // Positive only when a smoothed gather can reuse stable world-space data.

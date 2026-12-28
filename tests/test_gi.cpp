@@ -3175,6 +3175,13 @@ void TestSharedSceneBvh(test::TestContext& ctx)
 #ifdef KROM_TESTS_HAVE_DDGI
     CHECK(ctx, cache->SelectedGatherId() == "ddgi");
     CHECK(ctx, !cache->SelectedGather()->IsActive());
+    const auto* originalDdgi = cache->SelectedGather();
+    CHECK_EQ(ctx, originalDdgi->AuxiliaryCacheRays(), 0u);
+    cache->RequestGather("screen_probes_ddgi");
+    CHECK(ctx, cache->SelectedGatherId() == "screen_probes_ddgi");
+    CHECK(ctx, cache->SelectedGather() && cache->SelectedGather() != originalDdgi);
+    CHECK_EQ(ctx, cache->SelectedGather()->AuxiliaryCacheRays(), 21846u);
+    CHECK(ctx, !cache->SelectedGather()->IsActive());
     cache->RequestGather("screen_probes");
     CHECK(ctx, !cache->SelectedGather());
     cache->RequestGather("cascades");
@@ -3318,6 +3325,10 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "scene_bvh_skin.cs", renderer::addons::scene_bvh::kSkinnedBvhSkinCs, assets::ShaderStage::Compute },
         { "scene_bvh_refit.cs", renderer::addons::scene_bvh::kSkinnedBvhRefitCs, assets::ShaderStage::Compute },
 #ifdef KROM_TESTS_HAVE_DDGI
+        { "ddgi_screen_init.cs", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_screen_update.cs", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
+        { "ddgi_screen.ps", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#include \"ddgi_screen.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "ddgi_screen_ms.ps", "#define DDGI_SCREEN_CACHE 1\n#define DDGI_FORWARD_GRID 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi_screen.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_init.cs", "#define DDGI_TRACE 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
         { "ddgi_update.cs", "#define DDGI_TRACE 1\n#define DDGI_HISTORY 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Compute },
         { "ddgi.ps", "#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },

@@ -2013,6 +2013,7 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         const auto providerLabel = [](const std::string& id) -> const char* {
             if (id == "screen_probes") return "Screen Probes";
             if (id == "cascades") return "Radiance Cascades";
+            if (id == "screen_probes_ddgi") return "Screen Probes + DDGI (experimental)";
             if (id == "ddgi") return "DDGI (experimental)";
             return id.c_str();
         };
@@ -2052,7 +2053,7 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
                 ImGui::SetItemTooltip("%s", Translate("radiance_cascades.rays_tip"));
             }
         }
-        else if (active == "screen_probes")
+        else if (active == "screen_probes" || active == "screen_probes_ddgi")
         {
             int history = static_cast<int>(rendering.giGatherHistory);
             if (value_ui::SliderInt(TranslateLabel("surface_cache.gather_history", "History (frames)").c_str(),

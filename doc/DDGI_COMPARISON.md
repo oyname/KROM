@@ -1,6 +1,6 @@
 # DDGI im Integrationsbranch
 
-DDGI ist ein experimentelles Desktop-Add-on. Die Standardkonfiguration lässt es ausgeschaltet. Zum Test den vorhandenen Vulkan-Build mit `-DKROM_WITH_DDGI=ON` konfigurieren und Editor sowie Runtime neu bauen. Scene BVH und Surface Cache müssen aktiviert sein. Unter den GI-Projekteinstellungen den Anbieter auswählen. Die Projektdatei speichert `settings.rendering.giGather` als `cascades`, `screen_probes` oder `ddgi`. Ein erfolgreicher DDGI-Start meldet `DDGI: ready, 2048 probes, 32 rays per probe`. Bei einem Rückfall auf Screen Probes ist der Messlauf ungültig.
+DDGI ist ein experimentelles Desktop-Add-on. Die Standardkonfiguration lässt es ausgeschaltet. Zum Test den vorhandenen Vulkan-Build mit `-DKROM_WITH_DDGI=ON` konfigurieren und Editor sowie Runtime neu bauen. Scene BVH und Surface Cache müssen aktiviert sein. Unter den GI-Projekteinstellungen den Anbieter auswählen. Die Projektdatei speichert `settings.rendering.giGather` als `cascades`, `screen_probes`, `ddgi` oder `screen_probes_ddgi`. Ein erfolgreicher DDGI-Start meldet `DDGI: ready, 2048 probes, 32 rays per probe`. Bei einem Rückfall auf Screen Probes ist der Messlauf ungültig.
 
 ## Umsetzung
 
@@ -117,3 +117,27 @@ GTX 1660 SUPER, Vulkan, 1244 × 672, MSAA 2×, TAA, SSR, adaptive Gitteraktualis
 Gezählt wurden Pixel mit zwei entgegengesetzten Helligkeitsänderungen von jeweils über 20 auf einer Skala bis 255 in drei aufeinanderfolgenden Aufnahmen. Die Auswahl beschränkt sich auf überwiegend dunkle oder wenig blaue Pixel im Bereich der Modelle, ohne HUD und zentrale Kugel. Diese Zahl erfasst auch echte Bewegung. Sie ist kein isoliertes Maß für Flimmern.
 
 Keine Freigabe. Die hellen Ränder und zeitlichen Schwankungen sind noch sichtbar. Die Aufnahmen zeigen auch ohne GI helle Konturen. Der helle Wandbereich in Room 2 bleibt bestehen. Die getrennten Editorläufe am Auto und in Room 2 erreichten mit dem Versuch 120 und 119 FPS gegenüber zuvor 126 und 133 FPS. Diese Werte wurden zu unterschiedlichen Zeitpunkten ermittelt. Ein gleichbleibendes Leistungsniveau ist nicht nachgewiesen. DirectX 11, längere Kamerafahrten im laufenden Spiel und die isolierte Prüfung der Reflexionen stehen aus.
+
+## Screen Probes mit DDGI als zusätzlichem Lichtcache
+
+Unter Datei → Projekt-Einstellungen → Rendering → Globale Beleuchtung (GI) → GI-Verfahren den Eintrag **Screen Probes + DDGI (experimental)** wählen. Die Projektdatei speichert `screen_probes_ddgi`. Der Modus benötigt keine Umgebungsvariable. Die bisherigen DDGI-Schalter gelten weiterhin ausschließlich für `ddgi`. Qualitätsstufe und Verlauf der Screen Probes bleiben einstellbar. Das Log meldet `DDGI: screen probes with world-space hit cache enabled`.
+
+Screen Probes übernehmen die Platzierung, Strahlerzeugung, Verfolgung der ersten Treffer, Filterung und Bildrekonstruktion. An einem Treffer darf ein zeitlich geglättetes DDGI-Gitter die indirekte diffuse Beleuchtung ergänzen. Das Gewicht fällt mit zunehmender Stichprobenzahl im Surface Cache auf null. Auch an den Gittergrenzen, bei jungen Gitterproben und geringer Sichtbarkeit sinkt es. Emission, direkte Beleuchtung und Sichtbarkeit des Himmels bleiben im bisherigen Pfad. Ein Strahl ohne Treffer liest kein DDGI. Fehlende Ressourcen führen zum normalen Screen-Probes-Verfahren.
+
+Nach acht Aktualisierungen berechnet der Shader pro Bild ein Drittel der eingespielten Gitterproben neu. Bei 2.048 Proben mit je 32 Strahlen sind das im Mittel etwa 21.845 Primärstrahlen. Das Budget des Surface Cache sinkt um bis zu 21.846 Strahlen, maximal um ein Drittel. Der Start, neu sichtbare Gitterzellen und kleine Budgets können die kombinierte Strahlenzahl über das bisherige Budget heben. Die Anzahl der Screen-Probe-Strahlen bleibt unverändert.
+
+### Vulkan-Vergleich auf GTX 1660 SUPER
+
+1244 × 672, GI High, Schnellmodus, 2× MSAA, TAA und SSR. Level 3 lief im Spielmodus mit 500 Drachen, 500 Autos und 240 UV-Varianten. Die isolierte Skriptkopie aktiviert den Modus der Taste 2 direkt. Fünf Aufnahmen bei Ruhe, 16 Drehschritte mit je 10 ms Simulationszeit und sechs Aufnahmen nach Stopp. Anschließend kontinuierliche Drehung für fünf GPU-Messfenster mit je 60 Bildern. In den beiden anderen Szenen gilt der oben beschriebene Kameratest mit drei FPS-Messfenstern.
+
+| Messung | Screen Probes | Screen Probes + DDGI |
+|---|---:|---:|
+| Level 3, GPU-Median | 11,93 ms | 11,44 ms |
+| Level 3, Bereich der fünf GPU-Messfenster | 11,26–13,29 ms | 10,77–12,24 ms |
+| Level 3, kurze Helligkeitssprünge je Drehschritt | 327 | 319 |
+| Auto, Median in FPS | 102,93 | 96,13 |
+| Room 2, Median in FPS | 101,51 | 94,40 |
+| Kugel, Δ nach Stopp | 0,0184 | 0,0202 |
+| Wand, Δ nach Stopp | 0,1475 | 0,3158 |
+
+Der erste Lauf ohne Aufteilung des Strahlenbudgets ergab 12,07 ms in Level 3. Die Messbereiche überschneiden sich. Helle Kanten in Bewegung bleiben sichtbar. Die Zählung kurzer Helligkeitssprünge erfasst auch tatsächliche Bewegung. In Room 2 steigt die zeitliche Änderung an der Wand und die Editorbildrate fällt in beiden Kameratests. Das Verfahren bleibt experimentell und standardmäßig aus. Ausstehend sind DirectX 11, längere Kamerafahrten bei gleichzeitiger Objektbewegung, große einfarbige Bodenflächen und eine getrennte Prüfung der Reflexionen.

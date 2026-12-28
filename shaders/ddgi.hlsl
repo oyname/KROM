@@ -16,31 +16,7 @@ KROM_BUFFER_SRV(StructuredBuffer<uint4>, cells, 13);
 KROM_BUFFER_SRV(StructuredBuffer<uint>, accum, 15);
 SC_DEFINE_FIND(FindCell, keys)
 
-static const int3 Dim = int3(16, 8, 16);
-static const float3 Offset = float3(0.39f, 0.53f, 0.41f);
-#ifdef DDGI_FORWARD_GRID
-// Keep the lattice world-aligned. Only the set of resident cells follows
-// the view, so overlapping cells retain their keys when the camera turns.
-static const float MaxDistance = 2.5f;
-static const float PeakFactor = 8.0f;
-static const float3 Spacing = float3(1.25f, 1.0f, 1.25f);
-float3 GridCentre()
-{
-    const float3 forward = normalize(cameraForwardWS.xyz);
-    return cameraPositionWS.xyz + forward * (5.25f / max(ScProbeDistance(forward / Spacing), 1e-5f));
-}
-int3 GridMin() { return int3(round((GridCentre() - Offset) / Spacing - 0.5f * float3(Dim - 1))); }
-#else
-static const float MaxDistance = 2.0f;
-static const float PeakFactor = 3.0f;
-static const float3 Spacing = float3(1.0f, 1.0f, 1.0f);
-int3 GridMin() { return int3(floor(cameraPositionWS.xyz - Offset)) - Dim / 2; }
-#endif
-uint Address(int3 cell)
-{
-    const uint3 p = uint3(cell) & uint3(Dim - 1);
-    return 7u * (p.x + 16u * (p.y + 8u * p.z));
-}
+#include "ddgi_grid.hlsl"
 
 #if !defined(DDGI_TRACE) || defined(DDGI_HYBRID)
 #ifdef SC_APPLY_MSAA
@@ -222,7 +198,21 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 #endif
     const int3 cell = GridMin() + int3(id & 15u, (id >> 4u) & 7u, id >> 7u);
     const uint base = Address(cell);
-#if defined(DDGI_THROTTLE_OFFSCREEN) && defined(DDGI_HISTORY)
+#if defined(DDGI_SCREEN_CACHE) && defined(DDGI_HISTORY)
+    // Keep every newly resident cell current. Once warm, update one third
+    // per frame. A stride of three cycles through all eight angular phases.
+    const uint4 previousCell = field[base];
+    if (previousCell.w >= 8u && all(asint(previousCell.xyz) == cell) && (scFrame + base) % 3u != 0u)
+    {
+        if (lane < 7u) nextField[base + lane] = field[base + lane];
+        if (lane < 6u)
+        {
+            const uint slot = 7u * 2048u + (base / 7u) * 6u + lane;
+            nextField[slot] = field[slot];
+        }
+        return;
+    }
+#elif defined(DDGI_THROTTLE_OFFSCREEN) && defined(DDGI_HISTORY)
     // Keep the full rate for every cell that can feed the visible gather,
     // including the tangential neighbour filter and the surface bias.
     // A stride of three still visits all eight Fibonacci phases.
@@ -334,30 +324,6 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     nextField[base + 1u + lane] = uint4(asuint(irradiance), f32tof16(depth.x) | (f32tof16(depth.y) << 16u));
 }
 #else
-float3 ReadIrradiance(uint base, float3 n)
-{
-    const uint display = 7u * 2048u + (base / 7u) * 6u;
-    float3 sum = 0.0f;
-    [unroll] for (uint i = 0; i < 3u; ++i)
-        sum += n[i]*n[i] * asfloat(field[display + 2u*i + (n[i] < 0 ? 1u : 0u)].xyz);
-    return sum;
-}
-
-float Visibility(uint base, float3 delta, float dist)
-{
-    float2 m = 0.0f;
-    const float3 w = delta * delta / max(dist * dist, 1e-8f);
-    [unroll] for (uint i = 0; i < 3u; ++i)
-    {
-        const uint v = field[base + 1u + 2u*i + (delta[i] < 0 ? 1u : 0u)].w;
-        m += w[i] * float2(f16tof32(v), f16tof32(v >> 16u));
-    }
-    const float variance = max(0.02f, m.y - m.x*m.x);
-    const float gap = max(0.0f, dist - m.x);
-    const float p = variance / (variance + gap*gap);
-    return p;
-}
-
 KROM_BUFFER_SRV(StructuredBuffer<uint4>, anchors, 14);
 
 // Beyond the probe volume, interpolate the display values along the receiving

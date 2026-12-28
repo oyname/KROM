@@ -545,14 +545,24 @@ float3 ScGatherHitRadiance(float3 o, float3 dir, TraceHit hit, inout uint seed, 
     const float3 hp = o + dir * hit.t;
     float3 indirect = float3(0.0f, 0.0f, 0.0f);
     uint storedDirect = 0u;
+#ifdef SC_GATHER_HIT_CACHE
+    uint hitSamples = 0u;
+#endif
     const uint slot = ScFindGather(ScMakeKey(hp, hn));
     if (slot != SC_NONE)
     {
         const uint4 cell = gGatherCellA[slot];
+#ifdef SC_GATHER_HIT_CACHE
+        hitSamples = cell.w;
+#endif
         if (cell.w > 0u)
             indirect = asfloat(cell.xyz);
         storedDirect = gGatherAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
     }
+#ifdef SC_GATHER_HIT_CACHE
+    // Only the diffuse indirect term can be supplied by a secondary cache.
+    indirect = SC_GATHER_HIT_CACHE(hp, hn, indirect, hitSamples);
+#endif
     const float3 direct = storedDirect != 0u ? ScUnpackRgb9e5(storedDirect) : float3(0.0f, 0.0f, 0.0f);
     return min(max(emission + albedo * (1.0f / SC_PI) * (direct + indirect), 0.0f), SC_MAX_RADIANCE);
 }

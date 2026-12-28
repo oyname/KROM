@@ -50,6 +50,7 @@ struct State
     std::array<View, 2> views{};
     bool ready = false;
     bool failed = false;
+    bool screenPrimary = false;
     bool hybrid = false;
     bool stableEdges = false;
 
@@ -90,9 +91,10 @@ struct State
             const char* value = std::getenv(key);
             return value && std::string_view(value) == "1";
         };
-        hybrid = enabled("KROM_DDGI_HYBRID");
-        const bool forwardGrid = hybrid || enabled("KROM_DDGI_FORWARD_GRID");
+        hybrid = !screenPrimary && enabled("KROM_DDGI_HYBRID");
+        const bool forwardGrid = screenPrimary || hybrid || enabled("KROM_DDGI_FORWARD_GRID");
         std::string prefix = forwardGrid ? "#define DDGI_FORWARD_GRID 1\n" : "";
+        if (screenPrimary) prefix += "#define DDGI_SCREEN_CACHE 1\n";
         if (hybrid) prefix += "#define DDGI_HYBRID 1\n";
         if (hybrid && enabled("KROM_DDGI_THROTTLE_OFFSCREEN"))
         {
@@ -120,12 +122,14 @@ struct State
         }
         for (unsigned i = 0; i < 2; ++i)
         {
-            const char* fragment = i ? "ddgi_ms.ps" : "ddgi.ps";
+            const char* fragment = screenPrimary ? (i ? "ddgi_screen_ms.ps" : "ddgi_screen.ps") :
+                i ? "ddgi_ms.ps" : "ddgi.ps";
             const auto source = prefix + (i ? "#define SC_APPLY_MSAA 1\n" : "") +
-                "#include \"ddgi.hlsl\"\n";
+                (screenPrimary ? "#include \"ddgi_screen.hlsl\"\n" : "#include \"ddgi.hlsl\"\n");
             ps[i] = sc::CompileSurfaceCacheShader(*device, Stage::Fragment, source.c_str(), fragment);
             if (!ps[i].IsValid()) return false;
-            output[i] = sc::CreateSurfaceCacheFullscreen(*device, vs, ps[i], fragment, Format::RGBA32_FLOAT);
+            output[i] = sc::CreateSurfaceCacheFullscreen(*device, vs, ps[i], fragment,
+                screenPrimary ? Format::RGBA16_FLOAT : Format::RGBA32_FLOAT);
             if (!output[i].IsValid()) return false;
         }
         BufferDesc desc{};
@@ -143,6 +147,7 @@ struct State
                 b = device->CreateBuffer(desc);
                 if (!b.IsValid()) return false;
             }
+        if (screenPrimary) Debug::Log("DDGI: screen probes with world-space hit cache enabled");
         if (hybrid) Debug::Log("DDGI: hybrid screen probes enabled");
         Debug::Log("DDGI: ready, %u probes, 32 rays per probe", kProbes);
         return true;
@@ -215,7 +220,12 @@ class Gather final : public sc::ISurfaceCacheGather
 public:
     std::shared_ptr<State> state = std::make_shared<State>();
     bool IsActive() const noexcept override { return state->ready; }
-    float ProbeReach() const noexcept override { return 6.f; }
+    float ProbeReach() const noexcept override { return state->screenPrimary ? 0.f : 6.f; }
+    uint32_t AuxiliaryCacheRays() const noexcept override
+    {
+        // DDGI_SCREEN_CACHE updates one third of the settled cells each frame.
+        return state->screenPrimary ? (kProbes * 32u + 2u) / 3u : 0u;
+    }
     void ResetHistory() override { for (auto& v : state->views) v.valid = false; }
     void SetEnabled(bool enabled) override
     {
@@ -241,6 +251,22 @@ public:
         const auto w = std::max(ctx.frame.viewportWidth, 1u);
         const auto h = std::max(ctx.frame.viewportHeight, 1u);
         const bool msaa = ctx.frame.msaaSamples > 1;
+        if (state->screenPrimary)
+        {
+            sc::BuildScreenProbeGather(ctx, token, state->cache.lock(),
+                [s = state, b = ctx.frame.runtimeBindings, w, h, msaa](const rendergraph::RGExecContext& ec)
+                    -> sc::ScreenProbeRayCache {
+                    if (!b || !s->ready) return {};
+                    const auto* frame = b->scene.frameData.GetFrameData<sc::SurfaceCacheFrameData>();
+                    if (!frame || !frame->view) return {};
+                    auto& view = s->ForView(frame->view);
+                    if (!frame->view->historyValid) view.valid = false;
+                    s->Execute(ec, *b, w, h, msaa, true);
+                    if (!view.valid) return {};
+                    return {s->output[msaa], view.buffers[view.index]};
+                });
+            return;
+        }
         const std::string target(sc::kSurfaceCacheGiResource);
         ctx.recipe.resources.push_back({target, false, w, h, Format::RGBA32_FLOAT, RGResourceKind::ColorTexture});
         FrameRecipePassDesc pass{};
@@ -268,8 +294,14 @@ public:
 class Feature final : public IEngineFeature
 {
     std::shared_ptr<Gather> gather = std::make_shared<Gather>();
+    std::shared_ptr<Gather> screen = std::make_shared<Gather>();
 public:
-    explicit Feature(const std::shared_ptr<sc::SurfaceCacheGpuResources>& cache) { gather->state->cache = cache; }
+    explicit Feature(const std::shared_ptr<sc::SurfaceCacheGpuResources>& cache)
+    {
+        gather->state->cache = cache;
+        screen->state->cache = cache;
+        screen->state->screenPrimary = true;
+    }
     std::string_view GetName() const noexcept override { return "krom-ddgi"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-ddgi"); }
     std::vector<FeatureID> GetDependencies() const noexcept override { return {FeatureID::FromString("krom-surface-cache")}; }
@@ -278,13 +310,24 @@ public:
     {
         auto cache = gather->state->cache.lock();
         if (!cache || !cache->RegisterGather("ddgi", gather)) return false;
+        if (!cache->RegisterGather("screen_probes_ddgi", screen))
+        {
+            (void)cache->UnregisterGather("ddgi", *gather);
+            return false;
+        }
+        screen->state->device = &ctx.device;
         gather->state->device = &ctx.device;
         return true;
     }
     void Shutdown(const FeatureShutdownContext&) override
     {
         if (auto cache = gather->state->cache.lock())
+        {
+            (void)cache->UnregisterGather("screen_probes_ddgi", *screen);
             (void)cache->UnregisterGather("ddgi", *gather);
+        }
+        screen->SetEnabled(false);
+        screen->state->device = nullptr;
         gather->SetEnabled(false);
         gather->state->device = nullptr;
     }
