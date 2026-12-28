@@ -93,6 +93,11 @@ struct State
         const bool forwardGrid = hybrid || enabled("KROM_DDGI_FORWARD_GRID");
         std::string prefix = forwardGrid ? "#define DDGI_FORWARD_GRID 1\n" : "";
         if (hybrid) prefix += "#define DDGI_HYBRID 1\n";
+        if (hybrid && enabled("KROM_DDGI_THROTTLE_OFFSCREEN"))
+        {
+            prefix += "#define DDGI_THROTTLE_OFFSCREEN 1\n";
+            Debug::Log("DDGI: offscreen probe throttling enabled");
+        }
         if (forwardGrid) Debug::Log("DDGI: experimental forward grid enabled");
         static constexpr const char* names[] = {
             "ddgi_init.cs", "ddgi_update.cs", "ddgi_init_ms.cs", "ddgi_update_ms.cs"};

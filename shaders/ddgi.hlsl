@@ -220,6 +220,39 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 #endif
     const int3 cell = GridMin() + int3(id & 15u, (id >> 4u) & 7u, id >> 7u);
     const uint base = Address(cell);
+#if defined(DDGI_THROTTLE_OFFSCREEN) && defined(DDGI_HISTORY)
+    // Keep the full rate for every cell that can feed the visible gather,
+    // including the tangential neighbour filter and the surface bias.
+    // A stride of three still visits all eight Fibonacci phases.
+    const uint4 resident = field[base];
+    if (resident.w >= 16u && all(asint(resident.xyz) == cell) &&
+        (scFrame + base) % 3u != 0u)
+    {
+        const float3 centre = float3(cell) * Spacing + Offset;
+        const float4 clip = mul(viewProjMatrix, float4(centre, 1));
+        const float4 planes = clip.wwww + float4(clip.xy, -clip.xy);
+        bool outside = false;
+        [unroll] for (uint j = 0u; j < 4u; ++j)
+        {
+            const float3 axis = viewProjMatrix[3].xyz +
+                (j < 2u ? 1.0f : -1.0f) * viewProjMatrix[j & 1u].xyz;
+            const float3 extent = abs(axis) * Spacing;
+            const float radius = extent.x + extent.y + extent.z +
+                max(max(extent.x, extent.y), extent.z) + 0.275f * length(axis);
+            outside = outside || planes[j] < -radius;
+        }
+        if (outside)
+        {
+            if (lane < 7u) nextField[base + lane] = field[base + lane];
+            if (lane < 6u)
+            {
+                const uint slot = 7u * 2048u + (base / 7u) * 6u + lane;
+                nextField[slot] = field[slot];
+            }
+            return;
+        }
+    }
+#endif
     // Eight interleaved Fibonacci sets. Their phase is tied to world space.
     const uint phase = (scFrame + ScPcg(base)) & 7u;
     const float u = (float(lane) + (float(phase) + 0.5f) / 8.0f) / 32.0f;

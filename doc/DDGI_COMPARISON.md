@@ -89,3 +89,13 @@ Vulkan, GTX 1660 SUPER, Release-Editor, 1244 × 672, GI High, MSAA 2×, TAA, GTA
 | Hybrid mit 16 Strahlen | 125,00 | 131,59 | 0,0440 | 0,0847 |
 
 Die großen Stufen auf der Kugel verschwinden im Hybridversuch weitgehend. Ein schmaler Rand bleibt sichtbar. Boden und Schatten ändern ihre Helligkeit. In Room 2 bleibt der helle Streifen an der Wand bestehen. Dort schwankten die Hybridmessungen zwischen 119,7 und 134,5 FPS. Ein Gewinn gegenüber dem Testgitter lässt sich daraus nicht sicher ableiten. Im Auto-Test sank der Median gegenüber dem Testgitter um 4 %. Die Aufnahmezeitpunkte waren nicht exakt synchronisiert. Die Freigabe bleibt offen. DirectX 11, kontrolliert bewegte Objekte, Reflexionen bei Bewegung, Kameradrehungen und große gleichmäßige Böden sind noch zu prüfen.
+
+### Adaptive Aktualisierung außerhalb des Sichtfelds
+
+Zusätzlich zu `KROM_DDGI_HYBRID=1` aktiviert `KROM_DDGI_THROTTLE_OFFSCREEN=1` den separaten Versuch. Ab 16 Aktualisierungen dürfen Gitterpunkte außerhalb der seitlichen Frustumebenen zwei von drei Bildern auslassen. Der Sicherheitsabstand berücksichtigt Interpolation, Nachbarfilter und Oberflächenversatz. Bei einem neuen Zellenschlüssel beginnt die volle Aktualisierung sofort. Drei als Schrittweite erhält alle acht Richtungsphasen.
+
+Im Vulkan-Prototyp mit obigem Messablauf lag der Median beim Auto bei 125,96 statt 125,00 FPS und in Room 2 bei 133,41 statt 131,59 FPS. Die Messfenster überlappen sich in beiden Szenen. Ein Geschwindigkeitsgewinn ist nicht belegt. Δ nach Stopp sank an der Kugel von 0,0440 auf 0,0428 und an der Wand von 0,0847 auf 0,0591. In Ruhe stieg Δ der Kugel von 0,0212 auf 0,0225. Der helle Wandbereich bleibt bestehen. Vor einer Freigabe sind insbesondere schnelle Drehungen bei Lichtwechseln zu prüfen, da bisher verdeckte Gitterpunkte ältere Lichtwerte enthalten können. Die oben genannten offenen Bildprüfungen gelten weiterhin.
+
+### Ansatz für einen Vergleich mit Radiance Cascades
+
+KROM ordnet die Treffer seiner Bildschirmstrahlen nach Entfernung in vier Kaskaden ein. DDGI speichert bereits über Richtungen integrierte Bestrahlungsstärke pro Achse. Diese Werte können die richtungsabhängigen Strahldichten beim Zusammenführen der Kaskaden nicht direkt ersetzen. Für einen Versuch bieten sich kleine helle Emitter an. Zunächst ließen sich die Auswahl von Emittern und die Richtungsabtastung aus RC prüfen. Dabei muss die Gewichtung den geänderten Abtastwahrscheinlichkeiten folgen, damit die gleiche Lichtenergie nicht zweimal eingeht. Für diese Kombination liegen noch keine Messungen vor.
