@@ -114,6 +114,8 @@ struct ProjectSettings
     int testBuild = 0;   // Editor configuration, Debug, RelWithDebInfo, Release
     bool assetPacks = false;
     bool gpuTextures = false;
+    bool webQuality = false;
+    int webEffects = 3;  // sun shadows, SSR, GI, far cascade
     int exportBuild = 0; // Release, RelWithDebInfo
     // Size of the canvas UI layouts are designed on, in units (not pixels).
     int uiReferenceWidth = 1920;
@@ -408,6 +410,10 @@ inline ProjectSettings ReadProjectSettings(const serialization::JsonValue& root)
         result.assetPacks = packs->AsBool();
     if (const auto* gpu = settings->Get("gpuTextures"); gpu && gpu->IsBool())
         result.gpuTextures = gpu->AsBool();
+    if (const auto* quality = settings->Get("webQuality"); quality && quality->IsBool())
+        result.webQuality = quality->AsBool();
+    result.webEffects = ProjectSettingInt(*settings, "webEffects", 3, 0, 15);
+    if (!(result.webEffects & 4)) result.webEffects &= ~8;
     result.exportBuild = ProjectSettingInt(*settings, "exportBuild", 0, 0, 1);
     result.uiReferenceWidth = ProjectSettingInt(*settings, "uiReferenceWidth", result.uiReferenceWidth, 320, 16384);
     result.uiReferenceHeight = ProjectSettingInt(*settings, "uiReferenceHeight", result.uiReferenceHeight, 200, 16384);
@@ -466,6 +472,8 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteInt("exportBuild", settings.exportBuild);
     out.WriteBool("assetPacks", settings.assetPacks);
     out.WriteBool("gpuTextures", settings.gpuTextures);
+    out.WriteBool("webQuality", settings.webQuality);
+    out.WriteInt("webEffects", settings.webEffects);
     out.WriteInt("uiReferenceWidth", settings.uiReferenceWidth);
     out.WriteInt("uiReferenceHeight", settings.uiReferenceHeight);
     out.WriteVec3("gravity", settings.gravity);

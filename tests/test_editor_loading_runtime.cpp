@@ -4020,9 +4020,9 @@ struct EditorLoadingSmokeTest final : IAppScene
                 }
                 if (++readyFrames < 5) return true;
                 webStarted = true;
-                app.m_editorFrameCtx->webQuality = webQuality;
+                app.m_editorFrameCtx->projectSettings.webQuality = webQuality;
                 if (assetPacks) app.m_editorFrameCtx->projectSettings.assetPacks = true;
-                if (webQuality) app.m_editorFrameCtx->webEffects = 15;
+                if (webQuality) app.m_editorFrameCtx->projectSettings.webEffects = 15;
                 Check(app.m_editorFrameCtx->exportWeb && app.m_editorFrameCtx->exportWeb(webPreview),
                       "start WebGPU export through editor build job");
                 if (!failures) return true;
@@ -4196,6 +4196,8 @@ struct EditorLoadingSmokeTest final : IAppScene
                 Check(!hasLog("queued before Play") && hasLog("logged after Play button"),
                     "Play discards queued old logs and keeps new logs");
                 auto settings = editor.projectSettings;
+                settings.webQuality = true;
+                settings.webEffects = 15;
                 settings.width = 1440;
                 settings.presentMode = platform::PresentMode::VSync;
                 Check(editor.saveProjectSettings(settings), "project settings saved");
@@ -4203,6 +4205,7 @@ struct EditorLoadingSmokeTest final : IAppScene
                 const std::string json((std::istreambuf_iterator<char>(in)), {});
                 std::string error;
                 const auto persisted = ReadProjectSettings(serialization::JsonParser::Parse(json, error));
+                Check(persisted.webQuality && persisted.webEffects == 15, "Web profile and effects saved");
                 Check(error.empty() && persisted.width == 1440 &&
                       persisted.presentMode == platform::PresentMode::VSync, "saved project settings readable");
 

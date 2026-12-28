@@ -17,6 +17,7 @@ import threading
 import webbrowser
 
 import web_assets
+from web_assets import sha as file_hash
 import web_delivery
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,11 +51,17 @@ def node_executable():
 def setup():
     paths = [SDK/"upstream/emscripten", Path(sys.executable).parent]
     os.environ.update(EMSDK=str(SDK), EMSDK_QUIET="1", PYTHONUTF8="1")
-    for vs in Path(os.environ["ProgramFiles"]).glob("Microsoft Visual Studio/*/*"):
-        cm = vs/"Common7/IDE/CommonExtensions/Microsoft/CMake"
-        paths.extend([cm/"CMake/bin", cm/"Ninja"])
+    if os.name == "nt":
+        os.environ["_CL_"] = "/MP1"
+        for vs in Path(os.environ["ProgramFiles"]).glob("Microsoft Visual Studio/*/*"):
+            cm = vs/"Common7/IDE/CommonExtensions/Microsoft/CMake"
+            paths.extend([cm/"CMake/bin", cm/"Ninja"])
+    else:
+        paths.append(Path(node_executable()).parent)
+        if os.environ.get("DXC_PATH"):
+            paths.append(Path(os.environ["DXC_PATH"]).parent)
     os.environ["PATH"] = os.pathsep.join(map(str, paths)) + os.pathsep + os.environ["PATH"]
-    os.environ.update(EMCC_CORES="2", CMAKE_BUILD_PARALLEL_LEVEL="2", _CL_="/MP1", BINARYEN_CORES="2")
+    os.environ.update(EMCC_CORES="2", CMAKE_BUILD_PARALLEL_LEVEL="2", BINARYEN_CORES="2")
     for exe in ("cmake", "ninja", "emcmake", "emcc"):
         if not shutil.which(exe):
             raise RuntimeError(f"Missing tool {exe}. See doc/WEBGPU.md")
@@ -64,7 +71,7 @@ def refresh_bindings(project, editor):
     if not any((project / d).is_dir() for d in ("Assets/Scripts", "scripts")):
         return
     if not editor:
-        editor = OUT / "desktop/bin/krom_editor_vulkan.exe"
+        editor = OUT / ("desktop/bin/krom_editor_vulkan.exe" if os.name == "nt" else "linux/bin/krom_editor_vulkan")
     if not editor.is_file():
         raise ValueError(f"Missing editor for script registration: {editor}. Pass --editor <exe>.")
     subprocess.run([str(editor), "--generate-bindings", str(project)], check=True)
@@ -241,11 +248,6 @@ def bake_environments(project, data, report=None):
 
 def progress(step, message):
     print(f"[{step}/6] WebGPU {message}", flush=True)
-
-
-def file_hash(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def digest(files):
@@ -489,7 +491,7 @@ def publish(project, scene, quality, effects, data, resources, warnings, baked, 
         shutil.copyfile(OUT/"dawn/LICENSE",folder/"licenses/Dawn.txt")
         cache = (BUILD / "CMakeCache.txt").read_text(encoding="utf-8")
         dxc = Path(re.search(r"^dxc:FILEPATH=(.*)$", cache, re.M)[1])
-        tint, = (OUT / "dawn").glob("Dawn-*/bin/tint.exe")
+        tint = Path(re.search(r"^KROM_WEB_TINT:FILEPATH=(.*)$", cache, re.M)[1])
         info = {
             "revision": revision,
             "temporaryPreview": bool(scene),
@@ -674,6 +676,16 @@ def preview(folder):
             server.handle_request()
 
 
+def lock_build(lock):
+    if os.name == "nt":
+        import msvcrt
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("project",type=Path)
@@ -693,10 +705,9 @@ def main():
     if args.serve:
         preview(project/"Build/WebPreview")
         return
+    OUT.mkdir(exist_ok=True)
     with (OUT/"web-build.lock").open("a+b") as lock:
-        import msvcrt
-        lock.seek(0)
-        msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        lock_build(lock)
         if not args.bindings_refreshed:
             refresh_bindings(project,args.editor)
         if args.effects&8 and not args.effects&4:

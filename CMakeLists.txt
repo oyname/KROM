@@ -294,7 +294,7 @@ target_include_directories(engine_core
 
 target_link_libraries(engine_core PUBLIC Threads::Threads)
 
-if(WIN32 AND KROM_BUILD_EDITOR)
+if(KROM_BUILD_EDITOR AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     add_executable(krom_texture_encoder tools/texture_encoder.cpp
         third_party/bc/bc7enc.cpp third_party/bc/rgbcx.cpp)
     target_include_directories(krom_texture_encoder PRIVATE third_party/bc)

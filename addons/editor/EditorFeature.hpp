@@ -639,9 +639,6 @@ struct EditorFrameContext
     std::function<bool()>                                            buildAllScenes;
     std::function<bool()>                                            exportProject;
     std::function<bool(bool preview)>                                exportWeb;
-    // Session-local export settings. Bits 0..3 select sun shadows, SSR, GI and far cascade.
-    bool webQuality = false;
-    int webEffects = 3;
     // Projekt-Runtime bauen und im eigenen Fenster starten (wie im Export).
     std::function<bool()>                                            playGame;
     // Play im Editor (Toolbar Start/Pause/Stop); playActive/playPaused setzt der Editor.

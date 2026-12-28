@@ -13,11 +13,11 @@ const reverseScript = process.argv[5] === "--reverse";
 const server = http.createServer((request, response) => {
     const file = path.basename(request.url.split("?")[0]);
     const src = path.join(dir, file);
-    if (!/^[\w-]+\.(?:html|wasm|js|data)$/.test(file) || !fs.existsSync(src)) {
+    if ((file !== "manifest.json" && !/^[\w-]+\.(?:html|wasm|js|data)$/.test(file)) || !fs.existsSync(src)) {
         response.writeHead(404).end();
         return;
     }
-    const mime = {wasm: "application/wasm", html: "text/html", js: "application/javascript"};
+    const mime = {json: "application/json", wasm: "application/wasm", html: "text/html", js: "application/javascript"};
     response.setHeader("Content-Type", mime[file.split(".").pop()] || "application/octet-stream");
     fs.createReadStream(src).pipe(response);
 });
@@ -199,7 +199,10 @@ async function test(browser) {
 server.listen(0,"127.0.0.1",async()=>{
     let browser;
     try {
-        browser=await chromium.launch({channel:"chrome",headless:true,args:["--enable-gpu"]});
+        const args = process.env.KROM_SWIFTSHADER === "1" ?
+            ["--enable-features=Vulkan","--use-vulkan=swiftshader","--enable-unsafe-webgpu",
+             "--use-angle=swiftshader","--enable-unsafe-swiftshader"] : ["--enable-gpu"];
+        browser=await chromium.launch({channel:"chrome",headless:true,args});
         await test(browser);
     } catch (error) {
         console.error(error);

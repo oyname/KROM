@@ -1,4 +1,4 @@
-# WebGPU in KROM – Testversion für Windows und Chrome
+# WebGPU in KROM – Testversion für Linux und Windows
 
 Für den **3D-Qualitätsmodus** mit Schatten, Reflexionen und experimenteller
 GI siehe [WebGallery in Chrome](WEBGPU_GALLERY_BROWSER.md). Die folgenden
@@ -6,8 +6,8 @@ Beispiele und bisherigen Messungen beziehen sich auf das Basisprofil.
 
 ## WebOrbit testen
 
-Im Windows-Editor aus dem Quellbaum das Projekt
-[WebOrbit](../projects/WebOrbit/krom-project.json) öffnen. Unter **Datei**
+Im Editor aus dem Quellbaum das Projekt
+[WebOrbit](../projects/WebOrbit/krom-project.json) öffnen. Unter **Projekt**
 die Aktion **Szene im Browser testen (WebGPU Beta)** wählen. Der Editor
 speichert die Szene, aktualisiert die C++-Registrierung, baut das Spiel in
 `Build/WebPreview` und öffnet den Standardbrowser. Der lokale Server
@@ -22,7 +22,7 @@ Fingern laufen beide Markierungen rückwärts. Für einen eigenen Test bei Amber
 `speedDegPerSecond` auf 45 stellen und erneut die Vorschau starten.
 Die Szene beginnt bei jedem Aufruf von vorn.
 
-**Web exportieren (WebGPU Beta)** erzeugt in der Standardeinstellung `Build/Web` mit `index.html`,
+**Projekt → Szenen und Build → Web exportieren** erzeugt in der Standardeinstellung `Build/Web` mit `index.html`,
 `krom.js`, `krom.wasm`, `krom.data`, `project.js`, `project.data`, optional
 `resources.js` und `resources.data`, `manifest.json` und `licenses/`.
 Den vollständigen Ordner auf einen statischen HTTPS-Server kopieren. Der
@@ -60,6 +60,30 @@ Im privaten Modus oder bei deaktiviertem Speicher kann der Wert verloren
 gehen. Auf Desktop liefert die Web-Schnittstelle keinen gespeicherten Wert.
 
 ## Werkzeuge einrichten
+
+### Linux x86_64
+
+Der Quellbaum-Editor verwendet Python 3 (ab 3.10). Benötigt werden Git,
+Bash, curl, tar, CMake, Ninja und DXC mit SPIR-V-Unterstützung. DXC kann
+im Suchpfad liegen oder über `DXC_PATH` auf die ausführbare Datei zeigen.
+Im Hauptverzeichnis einmal `bash tools/setup_webgpu.sh` ausführen. Das
+Skript installiert Emscripten, Node, Tint und Emdawnwebgpu unter `out/`.
+Der Vulkan-Editor bleibt ein Desktop-Build. Nur das Web-Spiel wird separat
+mit Emscripten in `out/web` gebaut.
+
+**Projekt → Szenen und Build** öffnet die gleichnamige Seite der
+Projekteinstellungen. Im Abschnitt **Web (WebGPU Beta)** stehen das Profil,
+die Effekte und die beiden Aktionen **Im Browser testen** und **Web exportieren**.
+Die Aktionen im Fenster verwenden die aktuelle Auswahl. **Übernehmen** speichert
+Profil und Effekte in der Projektdatei. Der Schnellstart **Projekt → Szene im
+Browser testen (WebGPU Beta)** verwendet die gespeicherte Auswahl.
+Ältere Projekte verwenden zunächst das Basisprofil.
+
+Für einen Test über die Kommandozeile nach dem Bau des Editors in
+`out/linux` den Befehl `python3 tools/web_export.py projects/WebOrbit` ausführen.
+Bei einem anderen Build-Pfad die Option `--editor` verwenden.
+
+### Windows
 
 Vorausgesetzt werden Windows x64, Visual Studio 2022 mit C++ und
 CMake/Ninja, Git, Python 3 mit py-Launcher und DXC mit SPIR-V-Unterstützung

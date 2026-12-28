@@ -695,6 +695,20 @@ void ReportShaderWarmupLog(const std::filesystem::path& logPath,
             Translate("export.warmup_log") + PathToUtf8(logPath));
 }
 
+#ifndef _WIN32
+void PassEditorDxc(engine::app::build::ProcessCommand& command)
+{
+    // The child process finds dxc through DXC_PATH, tools/, VULKAN_SDK or PATH, not through
+    // the editor settings: pass the editor's DXC on unless DXC_PATH is set already.
+    const auto dxc = engine::renderer::FindShaderTool(engine::renderer::ShaderTool::Dxc);
+    if (!dxc.path.empty() && !std::getenv("DXC_PATH"))
+    {
+        for (char** entry = environ; *entry; ++entry) command.environment.emplace_back(*entry);
+        command.environment.push_back("DXC_PATH=" + PathToUtf8(dxc.path));
+    }
+}
+#endif
+
 bool LaunchRuntimeProcess(const std::filesystem::path& exePath,
                           const std::filesystem::path& projectFile,
                           bool editorLiveState)
@@ -703,14 +717,7 @@ bool LaunchRuntimeProcess(const std::filesystem::path& exePath,
     engine::app::build::ProcessCommand command{exePath, {PathToUtf8(projectFile), "1"}, exePath.parent_path()};
     if (editorLiveState) command.arguments.push_back("--editor-live-state");
 #ifndef _WIN32
-    // The runtime finds dxc through DXC_PATH, tools/, VULKAN_SDK or PATH, not through
-    // the editor settings: pass the editor's DXC on unless DXC_PATH is set already.
-    const auto dxc = engine::renderer::FindShaderTool(engine::renderer::ShaderTool::Dxc);
-    if (dxc.source == "override" && !dxc.path.empty() && !std::getenv("DXC_PATH"))
-    {
-        for (char** entry = environ; *entry; ++entry) command.environment.emplace_back(*entry);
-        command.environment.push_back("DXC_PATH=" + PathToUtf8(dxc.path));
-    }
+    PassEditorDxc(command);
 #endif
     return engine::app::build::LaunchProcess(command).Succeeded();
 }
@@ -2623,13 +2630,15 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             return false;
         return ExportProjectBuild();
     };
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     if (!GetEnginePaths().sdk)
     {
         m_editorFrameCtx->exportWeb = [this](bool preview) {
             if (m_projectRoot.empty() || m_runtimeBuildJob || !LeavePrefabMode() || !SaveEditorScene())
                 return false;
             const auto root = GetEnginePaths().engineSourceDir;
+#ifdef _WIN32
+            const auto encoder = "bin/krom_texture_encoder.exe";
             std::filesystem::path python;
             std::error_code ec;
             const auto sdkPython = root / "out/emsdk/python";
@@ -2639,6 +2648,11 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 if (std::filesystem::is_regular_file(candidate, ec) && candidate > python)
                     python = candidate;
             }
+#else
+            const auto encoder = "bin/krom_texture_encoder";
+            const char* path = std::getenv("PATH");
+            const auto python = engine::app::build::FindBuildExecutable({}, "python3", path ? path : "");
+#endif
             const auto script = root / "tools/web_export.py";
             if (python.empty() || !std::filesystem::exists(script))
             {
@@ -2649,13 +2663,16 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             if (!bindings.ok) { ReportScriptBuildError(bindings.message); return false; }
             const auto project = m_projectRoot;
             engine::app::build::ProcessCommand command{python, {"-u", PathToUtf8(script), PathToUtf8(project), "--bindings-refreshed"}, root};
+#ifndef _WIN32
+            PassEditorDxc(command);
+#endif
             command.arguments.push_back(m_editorFrameCtx->projectSettings.assetPacks ? "--asset-packs" : "--no-asset-packs");
             command.arguments.push_back(m_editorFrameCtx->projectSettings.gpuTextures ? "--gpu-textures" : "--no-gpu-textures");
             if (m_editorFrameCtx->projectSettings.gpuTextures)
                 command.arguments.insert(command.arguments.end(), {"--texture-encoder",
-                    PathToUtf8(GetEnginePaths().engineBuildDir / "bin/krom_texture_encoder.exe")});
-            if (m_editorFrameCtx->webQuality)
-                command.arguments.insert(command.arguments.end(), {"--quality", "--effects", std::to_string(m_editorFrameCtx->webEffects)});
+                    PathToUtf8(GetEnginePaths().engineBuildDir / encoder)});
+            if (m_editorFrameCtx->projectSettings.webQuality)
+                command.arguments.insert(command.arguments.end(), {"--quality", "--effects", std::to_string(m_editorFrameCtx->projectSettings.webEffects)});
             if (preview)
                 command.arguments.insert(command.arguments.end(), {"--scene", m_currentSceneName});
             return StartBuildJob("WebGPU", {command}, [this, preview, project, script, python, root](bool ok) {

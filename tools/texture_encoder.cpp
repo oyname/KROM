@@ -17,14 +17,18 @@ static int Skip(const char* reason)
     return 2;
 }
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv)
+#else
+int main(int argc, char** argv)
+#endif
 {
     if (argc!=4) return 1;
-    const auto role=std::wstring_view(argv[1]);
+    const auto role=fs::path(argv[1]);
     bc::Header h{};
-    if (role==L"color") h.role=bc::Color;
-    else if (role==L"linear") h.role=bc::Linear;
-    else if (role==L"normal") h.role=bc::Normal;
+    if (role=="color") h.role=bc::Color;
+    else if (role=="linear") h.role=bc::Linear;
+    else if (role=="normal") h.role=bc::Normal;
     else return 1;
     std::ifstream input(fs::path(argv[2]),std::ios::binary|std::ios::ate);
     if (!input || input.tellg()<=0 || input.tellg()>0x7fffffff) return 1;

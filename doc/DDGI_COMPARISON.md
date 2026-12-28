@@ -120,7 +120,7 @@ Keine Freigabe. Die hellen Ränder und zeitlichen Schwankungen sind noch sichtba
 
 ## Screen Probes mit DDGI als zusätzlichem Lichtcache
 
-Unter Datei → Projekt-Einstellungen → Rendering → Globale Beleuchtung (GI) → GI-Verfahren den Eintrag **Screen Probes + DDGI (experimental)** wählen. Die Projektdatei speichert `screen_probes_ddgi`. Der Modus benötigt keine Umgebungsvariable. Die bisherigen DDGI-Schalter gelten weiterhin ausschließlich für `ddgi`. Qualitätsstufe und Verlauf der Screen Probes bleiben einstellbar. Das Log meldet `DDGI: screen probes with world-space hit cache enabled`.
+Unter Projekt → Projekt-Einstellungen → Rendering → Globale Beleuchtung (GI) → GI-Verfahren den Eintrag **Screen Probes + DDGI (experimental)** wählen. Die Projektdatei speichert `screen_probes_ddgi`. Der Modus benötigt keine Umgebungsvariable. Die bisherigen DDGI-Schalter gelten weiterhin ausschließlich für `ddgi`. Qualitätsstufe und Verlauf der Screen Probes bleiben einstellbar. Das Log meldet `DDGI: screen probes with world-space hit cache enabled`.
 
 Screen Probes übernehmen die Platzierung, Strahlerzeugung, Verfolgung der ersten Treffer, Filterung und Bildrekonstruktion. An einem Treffer darf ein zeitlich geglättetes DDGI-Gitter die indirekte diffuse Beleuchtung ergänzen. Das Gewicht fällt mit zunehmender Stichprobenzahl im Surface Cache auf null. Auch an den Gittergrenzen, bei jungen Gitterproben und geringer Sichtbarkeit sinkt es. Emission, direkte Beleuchtung und Sichtbarkeit des Himmels bleiben im bisherigen Pfad. Ein Strahl ohne Treffer liest kein DDGI. Fehlende Ressourcen führen zum normalen Screen-Probes-Verfahren.
 

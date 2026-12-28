@@ -5,8 +5,8 @@ Für den aktuellen Stand der indirekten Beleuchtung und der Laufzeit in Room 2 s
 ## Testen im Editor
 
 Projekt [WebGallery](../projects/WebGallery/krom-project.json) öffnen.
-Unter **Datei → WebGPU-Profil** die Option **3D-Qualität (Beta)** wählen.
-Die Auswahl gilt für die aktuelle Editorsitzung. Sie wird beim nächsten
+Unter **Projekt → Szenen und Build → Web (WebGPU Beta) → WebGPU-Profil** die Option **3D-Qualität (Beta)** wählen.
+**Übernehmen** speichert die Auswahl für dieses Projekt. Sie wird beim nächsten
 Export oder bei der Vorschau in die Startseite eingebettet. Eine Änderung
 am Windows-Renderer ist dafür nicht nötig. Das Basisprofil bleibt die
 Voreinstellung. Das Beispiel bewegt Kamera und Würfel automatisch.

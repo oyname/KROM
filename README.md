@@ -76,7 +76,7 @@ The license texts of everything compiled into a game are collected in [`licenses
 
 ### Shipping a game
 
-The editor export (*File → Export Project*) writes a `licenses/` folder next to the game executable. It contains the overview, the KROM Engine license and the license text of every library and tool listed as shipped above. Most of these licenses require their copyright notice to be distributed with the game, so keep this folder when you package or upload the game.
+The editor export (*Project → Scenes and Build → Export Game*) writes a `licenses/` folder next to the game executable. It contains the overview, the KROM Engine license and the license text of every library and tool listed as shipped above. Most of these licenses require their copyright notice to be distributed with the game, so keep this folder when you package or upload the game.
 
 If you add libraries to your own project, add their license texts to `licenses/` as well and list them in `licenses/README.txt`.
 
