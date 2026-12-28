@@ -9,6 +9,7 @@
 #include "platform/VisualClock.hpp"
 #include "core/PathUtf8.hpp"
 #include "renderer/IDevice.hpp"
+#include "renderer/IndependentDispatches.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
 #include "renderer/RenderRuntimeFrameBindings.hpp"
 #include "renderer/ShaderBindingModel.hpp"
@@ -218,6 +219,17 @@ bool CreateImage(IDevice& device, Res::View::Image& image)
     return ok;
 }
 
+// Both experiments are process-wide so the argument writer, the consumers
+// and the CPU dispatch schedule always agree, including split-frame updates.
+bool BatchBins()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("KROM_OPT_RC_BATCH");
+        return value && std::string_view(value) == "1";
+    }();
+    return enabled;
+}
+
 bool Create(Res& res)
 {
     IDevice& device = *res.device;
@@ -225,7 +237,10 @@ bool Create(Res& res)
     for (uint32_t k = 0u; k < Res::kKernelCount; ++k)
     {
         const char* name = kRadianceCascadesKernelNames[k];
-        res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, kRadianceCascadesKernelHlsl[k], name);
+        std::string source = kRadianceCascadesKernelHlsl[k];
+        if (BatchBins() && (k == Res::kClearBins || k == Res::kAccumulate || k == Res::kArgs))
+            source.insert(0, "#define RC_BATCH_BINS 1\n");
+        res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, source.c_str(), name);
         res.pipelines[k] = sc::CreateSurfaceCacheCompute(device, res.shaders[k], name);
         if (k != Res::kTraceOpaque && k != Res::kTraceOpaqueMs && k != Res::kArgs)
             ok = ok && res.pipelines[k].IsValid();
@@ -565,15 +580,52 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         ec.EndGpuPart(name, part);
     };
     const uint32_t gx = (c.size[0] + 7u) / 8u, gy = (c.size[1] + 7u) / 8u;
+    static const bool overlap = [] {
+        const char* value = std::getenv("KROM_OPT_RC_OVERLAP");
+        return value && std::string_view(value) == "1";
+    }();
+    auto* groups = overlap ? dynamic_cast<IndependentDispatches*>(&cmd) : nullptr;
+    const auto runBins = [&](uint32_t kernel)
+    {
+        if (BatchBins())
+        {
+            static_assert(Res::kBins % 64u == 0 && Res::kBins / 64u <= 65535u);
+            runProbes(kernel, 0u, Res::kArgsBins64, Res::kBins / 64u);
+            return;
+        }
+        // Per-cascade bin ranges and history writes are disjoint. Statistics
+        // use atomics. Publish all four ranges together before trace or merge.
+        IndependentDispatches::Scope batch(groups);
+        for (uint32_t i = 0u; i < Res::kCascades; ++i)
+            runProbes(kernel, i, Res::kArgsBins64 + i, Groups(Bins(i)));
+    };
     if (rays)
     {
-        timed("Probes", [&]
+        const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
+        // Power and selection form a serial chain, one pair for the classes
+        // and one per key byte. They only touch the emitter region of gWork.
+        const uint32_t steps = 2u * (2u + indexLevels);
+        uint32_t step = 0u;
+        const auto nextEmitterStep = [&]
+        {
+            if (step >= steps) return;
+            const bool select = (step & 1u) != 0u;
+            run(select ? Res::kEmitterSelect : Res::kEmitterPower, step / 2u, select ? 1u : leafGroups);
+            ++step;
+        };
+        const auto probeStep = [&](uint32_t kernel, uint32_t cascade, uint32_t x, uint32_t y)
+        {
+            IndependentDispatches::Scope pair(groups);
+            run(kernel, cascade, x, y);
+            if (groups) nextEmitterStep();
+        };
+        timed(groups ? "ProbesAndEmitters" : "Probes", [&]
         {
             run(Res::kClear, 0u, Groups(Res::kTableWords));
-            run(Res::kMark, 0u, gx, gy);
-            run(Res::kCount, 0u, gx, gy);
+            probeStep(Res::kMark, 0u, gx, gy);
+            probeStep(Res::kCount, 0u, gx, gy);
             for (uint32_t i = 1u; i < Res::kCascades; ++i)
-                run(Res::kGather, i, Groups(Res::kPool[i]));
+                probeStep(Res::kGather, i, Groups(Res::kPool[i]), 1u);
             if (res.args.IsValid())
             {
                 cmd.TransitionResource(res.args, ResourceState::IndirectArg, ResourceState::UnorderedAccess);
@@ -582,23 +634,11 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 cmd.SetUnorderedAccess(kArgsUav, BufferHandle::Invalid(), stage);
                 cmd.TransitionResource(res.args, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
             }
-            for (uint32_t i = 0u; i < Res::kCascades; ++i)
-                runProbes(Res::kClearBins, i, Res::kArgsBins64 + i, Groups(Bins(i)));
+            runBins(Res::kClearBins);
         });
         timed("Rays", [&]
         {
-            // A thread per leaf slot of the wide TLAS (RC_EMITTER_POWER, RC_EMITTERS). The
-            // classes, then one pass pair per key level for the class at the limit (they
-            // return at once when it fits whole), the list, its order.
-            const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
-            run(Res::kEmitterPower, 0u, leafGroups);
-            run(Res::kEmitterSelect, 0u, 1u);
-            const uint32_t keyLevels = 1u + indexLevels;
-            for (uint32_t level = 0u; level < keyLevels; ++level)
-            {
-                run(Res::kEmitterPower, 1u + level, leafGroups);
-                run(Res::kEmitterSelect, 1u + level, 1u);
-            }
+            while (step < steps) nextEmitterStep();
             run(Res::kEmitters, 0u, leafGroups);
             run(Res::kEmitterSort, 0u, 1u);
             // Flatten the ray ranges and prepare light selection from this frame's sorted list.
@@ -609,11 +649,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     }
     if (accumulate)
     {
-        timed("Accumulate", [&]
-        {
-            for (uint32_t i = 0u; i < Res::kCascades; ++i)
-                runProbes(Res::kAccumulate, i, Res::kArgsBins64 + i, Groups(Bins(i)));
-        });
+        timed("Accumulate", [&] { runBins(Res::kAccumulate); });
     }
     if (publish)
     {

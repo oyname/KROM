@@ -890,6 +890,23 @@ bool RcSurface(uint2 texel, out float3 P, out float3 n, out float viewDepth)
 }
 #endif
 
+#if defined(RC_BATCH_BINS) && (defined(RC_CLEAR_BINS) || defined(RC_ACCUMULATE))
+// The cascade is local to each workgroup instead of fixed for the dispatch.
+#undef rcCascade
+// Each probe owns a multiple of 64 bins. A workgroup never straddles
+// cascades. Both packed and sparse storage still use the original bin IDs.
+uint RcBinCascade(inout uint localBin)
+{
+    [unroll] for (uint c = 0u; c < RC_CASCADES - 1u; ++c)
+    {
+        const uint count = min(gWork[c], RC_POOL[c]) * RcDirections(c);
+        if (localBin < count) return c;
+        localBin -= count;
+    }
+    return RC_CASCADES - 1u; // caller rejects excess threads on a direct dispatch
+}
+#endif
+
 #if defined(RC_CLEAR)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -1113,12 +1130,24 @@ RWByteAddressBuffer gArgs : register(u3);
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#ifdef RC_BATCH_BINS
+    uint totalGroups = 0u;
+#endif
     [unroll] for (uint c = 0u; c < RC_CASCADES; ++c)
     {
         const uint groups = min(gWork[c], RC_POOL[c]) * (RcDirections(c) / 64u);
+#ifdef RC_BATCH_BINS
+        totalGroups += groups;
+#else
         gArgs.Store3(c * 12u, uint3(groups, 1u, 1u));
+#endif
         gArgs.Store3((RC_CASCADES + c) * 12u, uint3(groups / 2u, 1u, 1u));
     }
+#ifdef RC_BATCH_BINS
+    // Both batched passes use the first 64-wide record. The separate
+    // 128-wide records remain mandatory for the ordered merge.
+    gArgs.Store3(0u, uint3(totalGroups, 1u, 1u));
+#endif
     gArgs.Store3(2u * RC_CASCADES * 12u, uint3(min(gWork[0], RC_POOL[0]), 1u, 1u));
 }
 
@@ -1126,6 +1155,9 @@ void main(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#ifdef RC_BATCH_BINS
+    const uint rcCascade = RcBinCascade(id.x);
+#endif
     if (RcBinSlot(id.x, rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
         return;
     if (RcSparseBins())
@@ -1791,6 +1823,9 @@ void main(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#ifdef RC_BATCH_BINS
+    const uint rcCascade = RcBinCascade(id.x);
+#endif
     const uint directions = RcDirections(rcCascade);
     const uint slot = RcBinSlot(id.x, rcCascade);
     if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))

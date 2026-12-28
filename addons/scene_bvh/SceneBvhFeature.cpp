@@ -1,5 +1,6 @@
 #include "addons/scene_bvh/Bindings.hpp"
 #include "SceneBvhFeature.hpp"
+#include "PrepareWideBvh.hpp"
 #include "core/Debug.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameTypes.hpp"
@@ -13,6 +14,16 @@
 namespace engine::renderer::addons::scene_bvh {
 
 namespace {
+
+collision::SceneBvh::WideUpdate WidePolicy()
+{
+    using Policy = collision::SceneBvh::WideUpdate;
+    static const Policy policy = [] {
+        const char* value = std::getenv("KROM_EXPERIMENT_BVH4_REFIT");
+        return value && std::string_view(value) == "1" ? Policy::AllowRefit : Policy::Rebuild;
+    }();
+    return policy;
+}
 
 void DestroyWorld(IDevice& device, SceneBvhWorld& state)
 {
@@ -220,6 +231,22 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
         if (skinnedPossible && world->bvh.SkinnedCastersSeen())
             EnsureSkinnedBvhPrograms(device, m_skinnedPrograms);
         const bool stationaryGi = (requests & static_cast<uint32_t>(User::StationaryGi)) != 0u;
+        static const bool parallelPrep = [] {
+            const char* value = std::getenv("KROM_OPT_BVH_PREPARE");
+            return value && std::string_view(value) == "1";
+        }();
+        const auto& scene = world->bvh.Scene();
+        // Keep small, unchanged or single-cache updates on the calling thread.
+        if (parallelPrep && scene.InstanceCount() >= 512u && ctx.jobSystem &&
+            ctx.jobSystem->WorkerCount() >= 2u && !ctx.jobSystem->IsWorkerThread() &&
+            scene.GeometryVersion() != world->gpu.uploadedGeometryVersion &&
+            (scene.Version() != world->gpu.uploadedVersion ||
+             scene.BlasPoolVersion() != world->gpu.uploadedInstanceBlasVersion) &&
+            !PrepareWideBvh(scene, WidePolicy(), *ctx.jobSystem))
+        {
+            world->ready = false;
+            return {};
+        }
         world->ready = m_alpha.Commit(device) && Upload(device, *world, stationaryGi);
         std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
         m_alphaStats = m_alpha.GetStats();
@@ -267,12 +294,7 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world, bool stati
     g.opacity = m_alpha.Texture();
     if (scene.GeometryVersion() != g.uploadedGeometryVersion)
     {
-        using Policy = collision::SceneBvh::WideUpdate;
-        static const Policy policy = [] {
-            const char* value = std::getenv("KROM_EXPERIMENT_BVH4_REFIT");
-            return value && std::string_view(value) == "1" ? Policy::AllowRefit : Policy::Rebuild;
-        }();
-        const auto& nodes = scene.WideTlasNodes(policy);
+        const auto& nodes = scene.WideTlasNodes(WidePolicy());
         if (!upload(g.tlasNodes, g.tlasCapacity, nodes, "SceneBvh_TlasNodes"))
             return false;
         g.uploadedGeometryVersion = scene.GeometryVersion();

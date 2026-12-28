@@ -22,6 +22,7 @@
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
+#include "addons/scene_bvh/PrepareWideBvh.hpp"
 #include "addons/scene_bvh/OpacityBakeResult.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "renderer/MaterialGraphBinding.hpp"
@@ -2107,6 +2108,34 @@ void TestSceneBvhLocalMotion(test::TestContext& ctx)
     CHECK(ctx, CompareSceneWithBruteForce(scene, brute, keys, rays) * 1000u <= rays.size());
 }
 
+void TestParallelWideBvh(test::TestContext& ctx)
+{
+    const auto cube = BuildShared(MakeCube(0.5f));
+    std::vector<SceneBvhInstanceDesc> descs;
+    for (uint32_t i = 0u; i < 1024u; ++i)
+        descs.push_back(MakeInstance(i + 1u, cube, Mat4::Translation({float(i % 32u), 0.f, float(i / 32u)})));
+    jobs::JobSystem pool;
+    pool.Initialize(2u);
+    SceneBvh reference, candidate;
+    const auto equal = [](const auto& a, const auto& b)
+    {
+        return a.size() == b.size() && !a.empty() &&
+               std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0;
+    };
+    for (auto policy : { SceneBvh::WideUpdate::Rebuild, SceneBvh::WideUpdate::AllowRefit })
+    {
+        reference.Update(descs);
+        candidate.Update(descs);
+        CHECK(ctx, renderer::addons::scene_bvh::PrepareWideBvh(candidate, policy, pool));
+        CHECK(ctx, equal(reference.WideTlasNodes(policy), candidate.WideTlasNodes(policy)));
+        CHECK(ctx, equal(reference.WideBlasNodes(), candidate.WideBlasNodes()));
+        CHECK(ctx, equal(reference.WideInstances(), candidate.WideInstances()));
+        descs[17].objectToWorld = Mat4::Translation({17.f, 0.1f, 0.f});
+        ++descs[17].transformVersion;
+    }
+    pool.Shutdown();
+}
+
 void TestSceneBvhUnchangedScene(test::TestContext& ctx)
 {
     const auto blas = BuildShared(MakeCube(0.5f));
@@ -3374,6 +3403,9 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
+        { "rc_batch_args.cs", "#define RC_BATCH_BINS 1\n#define RC_ARGS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_batch_clear_bins.cs", "#define RC_BATCH_BINS 1\n#define RC_CLEAR_BINS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_batch_accumulate.cs", "#define RC_BATCH_BINS 1\n#define RC_ACCUMULATE 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "probe_sobol.ps", "#define SC_PROBE_SOBOL 1\n#define SC_GATHER_RAYS 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
         { "diffuse_filter.ps", "#define SC_DIFFUSE_FILTER 1\n#define SC_GATHER_FILTER 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
         { "group_cell_rays.cs", "#define SC_KERNEL_TRACE 1\n#define SC_GROUP_CELL_RAYS 1\n#include \"surface_cache_update.hlsl\"\n", assets::ShaderStage::Compute },
@@ -7979,6 +8011,7 @@ int RunGiTests()
          .Add("Scene BVH: instances with rotation and non-uniform scale", TestSceneBvhInstancesVsBruteForce)
          .Add("Scene BVH: move, refit and rebuild", TestSceneBvhMoveRefitAndRebuild)
          .Add("Scene BVH: many small rotations preserve hits", TestSceneBvhLocalMotion)
+         .Add("Scene BVH: parallel preparation preserves GPU buffers", TestParallelWideBvh)
          .Add("Scene BVH: unchanged scene keeps its version", TestSceneBvhUnchangedScene)
          .Add("Scene BVH: stationary GI preserves reflection instances", TestSceneBvhStationaryTlas)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)

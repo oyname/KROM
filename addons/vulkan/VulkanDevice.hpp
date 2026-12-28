@@ -14,6 +14,7 @@
 #include <vulkan/vulkan.h>
 
 #include "renderer/IDevice.hpp"
+#include "renderer/IndependentDispatches.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/FramePacer.hpp"
 #include "VulkanGpuTimeline.hpp"
@@ -340,7 +341,7 @@ namespace engine::renderer::vulkan {
         uint64_t m_completedValue = 0u;
     };
 
-    class VulkanCommandList final : public ICommandList
+    class VulkanCommandList final : public ICommandList, public IndependentDispatches
     {
     public:
         VulkanCommandList(VulkanDevice& device, VulkanDeviceResources& resources, QueueType queueType);
@@ -391,6 +392,14 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] void* GetNativeCommandBuffer() const noexcept override;
 
     private:
+        void BeginGroup() override { ++m_dispatchGroupDepth; }
+        void EndGroup() override
+        {
+            if (--m_dispatchGroupDepth == 0u)
+                BarrierAfterDispatch();
+        }
+        uint32_t m_dispatchGroupDepth = 0u;
+
         struct DescriptorArena
         {
             uint64_t allocationEpoch = 0u;
