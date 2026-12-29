@@ -83,7 +83,7 @@ constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 3u;          // state, work, bins
 constexpr uint32_t kArgsUav = 3u;           // RC_ARGS
 // + RC_EMITTER_COUNT, _LIST, _HISTOGRAM, _CUT, _PARTIAL, _REMAIN, _KEY_FINE, _KEY_INDEX, _KEY_LIMIT, _KEY_HISTOGRAM
-constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u +
+constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + Res::kSelectionWords +
                                 (4u + 64u) * Res::kPool[0];   // RC_GUIDE_COUNTS and RC_LIGHT_CDF
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
                                  (2ull * 64u + 4u + Res::kRayGuideWords + 2u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE, RC_RAY_GUIDE, RC_RECEIVER
@@ -218,14 +218,88 @@ bool CreateImage(IDevice& device, Res::View::Image& image)
     return ok;
 }
 
+// Shader variants and the CPU dispatch schedule must agree across frames.
+// Only known shapes can enter the generated HLSL.
+struct DispatchOptions
+{
+    struct Tile
+    {
+        uint32_t x, y;
+        std::string Defines() const
+        {
+            if (x == 8 && y == 8) return {};
+            return "#define RC_TILE_X " + std::to_string(x) + "\n#define RC_TILE_Y " + std::to_string(y) + "\n";
+        }
+    };
+    Tile probes{8, 8}, trace{8, 8};
+    uint32_t bins = 64;
+    uint32_t select = 0; // Zero uses the device default.
+    bool batchBins = false;
+    bool profileKernels = false;
+
+    DispatchOptions()
+    {
+        const auto option = [](const char* key) {
+            const char* value = std::getenv(key);
+            return std::string_view(value ? value : "");
+        };
+        batchBins = option("KROM_OPT_RC_BATCH") == "1";
+        profileKernels = option("KROM_RC_PROFILE") == "1";
+        const auto p = option("KROM_RC_PROBE_THREADS");
+        const auto t = option("KROM_RC_TRACE_THREADS");
+        const auto b = option("KROM_RC_BIN_THREADS");
+        if (p == "8x4") probes = {8, 4};
+        if (p == "16x8") probes = {16, 8};
+        if (t == "8x4") trace = {8, 4};
+        if (t == "8x16") trace = {8, 16};
+        if (b == "32") bins = 32;
+        if (b == "128") bins = 128;
+        if (b == "256") bins = 256;
+        const auto selection = option("KROM_RC_SELECT_THREADS");
+        if (selection == "1") select = 1;
+        if (selection == "64") select = 64;
+    }
+
+    std::string Defines(uint32_t kernel, assets::ShaderTargetProfile profile) const
+    {
+        switch (kernel)
+        {
+        case Res::kClearBins: case Res::kAccumulate: case Res::kArgs:
+        {
+            std::string defines;
+            if (batchBins) defines += "#define RC_BATCH_BINS 1\n";
+            if (bins != 64) defines += "#define RC_BIN_THREADS " + std::to_string(bins) + "\n";
+            return defines;
+        }
+        case Res::kEmitterSelect:
+            return select == 64 || (select == 0 && profile == assets::ShaderTargetProfile::Vulkan_SPIRV)
+                ? "#define RC_PARALLEL_SELECT 1\n" : "";
+        case Res::kMark: case Res::kMarkMs: case Res::kCount: case Res::kCountMs:
+            return probes.Defines();
+        case Res::kTrace: case Res::kTraceMs: case Res::kTraceOpaque: case Res::kTraceOpaqueMs:
+            return trace.Defines();
+        default: return {};
+        }
+    }
+};
+
+const DispatchOptions& GetDispatchOptions()
+{
+    static const DispatchOptions options;
+    return options;
+}
+
 bool Create(Res& res)
 {
     IDevice& device = *res.device;
     bool ok = true;
+    const auto& opts = GetDispatchOptions();
+    const auto profile = device.GetShaderTargetProfile();
     for (uint32_t k = 0u; k < Res::kKernelCount; ++k)
     {
         const char* name = kRadianceCascadesKernelNames[k];
-        res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, kRadianceCascadesKernelHlsl[k], name);
+        const std::string source = opts.Defines(k, profile) + kRadianceCascadesKernelHlsl[k];
+        res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, source.c_str(), name);
         res.pipelines[k] = sc::CreateSurfaceCacheCompute(device, res.shaders[k], name);
         if (k != Res::kTraceOpaque && k != Res::kTraceOpaqueMs && k != Res::kArgs)
             ok = ok && res.pipelines[k].IsValid();
@@ -520,10 +594,8 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     };
     // Detailed timestamps replace the coarse groups so their times never
     // overlap in the profiler. Keep normal rendering free of extra queries.
-    static const bool detail = [] {
-        const char* value = std::getenv("KROM_RC_PROFILE");
-        return value && std::string_view(value) == "1";
-    }();
+    const auto& opts = GetDispatchOptions();
+    const bool detail = opts.profileKernels;
     const auto finish = [&](uint32_t kernel, uint32_t cascade, uint32_t start)
     {
         if (!detail) return;
@@ -547,14 +619,14 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     };
     // For the probes there are (record of RC_ARGS); without it for the whole pool, where
     // the threads beyond the last probe return at once. The same result either way.
-    const auto runProbes = [&](uint32_t kernel, uint32_t cascade, uint32_t record, uint32_t wholePool)
+    const auto runProbes = [&](uint32_t kernel, uint32_t cascade, uint32_t record, uint32_t wholePool, uint32_t rows = 1u)
     {
         const auto start = detail ? ec.BeginGpuPart() : 0u;
         const auto actual = prepare(kernel, cascade);
         if (res.args.IsValid())
             cmd.DispatchIndirect(res.args, record * sizeof(DispatchIndirectArgs));
         else
-            cmd.Dispatch(wholePool, 1u, 1u);
+            cmd.Dispatch(wholePool, rows, 1u);
         finish(actual, cascade, start);
     };
     const auto timed = [&](const char* name, auto&& body)
@@ -564,7 +636,22 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         body();
         ec.EndGpuPart(name, part);
     };
-    const uint32_t gx = (c.size[0] + 7u) / 8u, gy = (c.size[1] + 7u) / 8u;
+    const auto tiles = [](uint32_t n, uint32_t size) { return (n + size - 1u) / size; };
+    const uint32_t gx = tiles(c.size[0], opts.probes.x), gy = tiles(c.size[1], opts.probes.y);
+    const auto runBins = [&](uint32_t kernel)
+    {
+        // Split 32-wide groups across two rows to respect the 65535 limit in X.
+        const uint32_t width = std::max(64u, opts.bins);
+        const uint32_t rows = opts.bins == 32u ? 2u : 1u;
+        if (opts.batchBins)
+        {
+            static_assert(Res::kBins % 64u == 0 && Res::kBins / 64u <= 65535u);
+            runProbes(kernel, 0u, Res::kArgsBins64, tiles(Res::kBins, width), rows);
+            return;
+        }
+        for (uint32_t i = 0u; i < Res::kCascades; ++i)
+            runProbes(kernel, i, Res::kArgsBins64 + i, tiles(Bins(i), width), rows);
+    };
     if (rays)
     {
         timed("Probes", [&]
@@ -573,7 +660,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             run(Res::kMark, 0u, gx, gy);
             run(Res::kCount, 0u, gx, gy);
             for (uint32_t i = 1u; i < Res::kCascades; ++i)
-                run(Res::kGather, i, Groups(Res::kPool[i]));
+                run(Res::kGather, i, Groups(Res::kPool[i]), 1u);
             if (res.args.IsValid())
             {
                 cmd.TransitionResource(res.args, ResourceState::IndirectArg, ResourceState::UnorderedAccess);
@@ -582,38 +669,28 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 cmd.SetUnorderedAccess(kArgsUav, BufferHandle::Invalid(), stage);
                 cmd.TransitionResource(res.args, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
             }
-            for (uint32_t i = 0u; i < Res::kCascades; ++i)
-                runProbes(Res::kClearBins, i, Res::kArgsBins64 + i, Groups(Bins(i)));
+            runBins(Res::kClearBins);
         });
         timed("Rays", [&]
         {
-            // A thread per leaf slot of the wide TLAS (RC_EMITTER_POWER, RC_EMITTERS). The
-            // classes, then one pass pair per key level for the class at the limit (they
-            // return at once when it fits whole), the list, its order.
             const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
-            run(Res::kEmitterPower, 0u, leafGroups);
-            run(Res::kEmitterSelect, 0u, 1u);
-            const uint32_t keyLevels = 1u + indexLevels;
-            for (uint32_t level = 0u; level < keyLevels; ++level)
+            // Select the class, then refine by strength byte and instance index.
+            for (uint32_t level = 0u; level < 2u + indexLevels; ++level)
             {
-                run(Res::kEmitterPower, 1u + level, leafGroups);
-                run(Res::kEmitterSelect, 1u + level, 1u);
+                run(Res::kEmitterPower, level, leafGroups);
+                run(Res::kEmitterSelect, level, 1u);
             }
             run(Res::kEmitters, 0u, leafGroups);
             run(Res::kEmitterSort, 0u, 1u);
             // Flatten the ray ranges and prepare light selection from this frame's sorted list.
             run(Res::kChain, 0u, Groups(Res::kPool[0]));
-            run(Res::kTrace, 0u, gx, gy);
+            run(Res::kTrace, 0u, tiles(c.size[0], opts.trace.x), tiles(c.size[1], opts.trace.y));
         });
         timed("Emissive", [&] { runProbes(Res::kEmissive, 0u, Res::kArgsProbes, Res::kPool[0]); });
     }
     if (accumulate)
     {
-        timed("Accumulate", [&]
-        {
-            for (uint32_t i = 0u; i < Res::kCascades; ++i)
-                runProbes(Res::kAccumulate, i, Res::kArgsBins64 + i, Groups(Bins(i)));
-        });
+        timed("Accumulate", [&] { runBins(Res::kAccumulate); });
     }
     if (publish)
     {

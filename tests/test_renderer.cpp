@@ -10437,6 +10437,67 @@ static void TestGtaoDepthPipelineStates(test::TestContext& ctx)
     runtime.Shutdown();
 }
 
+// One material draws into targets of different formats (the window and the
+// editor's own targets): each output format gets a pipeline of its own, kept.
+static void TestOutputFormatPipelines(test::TestContext& ctx)
+{
+    RecordingComputeDevice device;
+    ShaderRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device));
+    assets::AssetRegistry assets;
+    runtime.SetAssetRegistry(&assets);
+    const auto addShader = [&](const char* name, assets::ShaderStage stage, const char* source)
+    {
+        auto shader = std::make_unique<assets::ShaderAsset>();
+        shader->debugName = name;
+        shader->stage = stage;
+        shader->entryPoint = "main";
+        shader->sourceCode = source;
+        return assets.GetOrAddShader(name, std::move(shader));
+    };
+    MaterialSystem materials;
+    MaterialRuntimeDesc desc{};
+    desc.vertexShader = addShader("output_format.vs.hlsl", assets::ShaderStage::Vertex,
+        "float4 main(float3 pos : POSITION) : SV_Position { return float4(pos, 1.0); }");
+    desc.fragmentShader = addShader("output_format.ps.hlsl", assets::ShaderStage::Fragment,
+        "float4 main() : SV_Target { return 1.0; }");
+    desc.colorFormat = Format::BGRA8_UNORM_SRGB;
+    desc.depthFormat = Format::Unknown;
+    desc.renderPass = StandardRenderPasses::Postprocess();
+    MaterialDesc surface{};
+    surface.name = "OutputFormatTest";
+    const MaterialHandle material = MaterialRuntimeBridge::RegisterMaterial(materials, std::move(surface), desc);
+    const MaterialSystemShaderMaterialSource source(materials);
+    CHECK(ctx, runtime.PrepareAllShaderAssets());
+
+    RecordingCommandList cmd;
+    const auto bind = [&](Format output, RenderPassID pass)
+    {
+        runtime.SetOutputColorFormat(output);
+        CHECK(ctx, runtime.BindMaterial(cmd, source, material, {}, {}, {}, pass));
+        runtime.SetOutputColorFormat(Format::Unknown);
+        return cmd.events.empty() ? PipelineHandle::Invalid() : cmd.events.back().pipeline;
+    };
+    const auto format = [&](PipelineHandle pipeline)
+    {
+        const PipelineDesc* found = device.GetPipeline(pipeline);
+        return found ? found->colorFormat : Format::Unknown;
+    };
+    for (const RenderPassID pass : { StandardRenderPasses::Postprocess(), StandardRenderPasses::EditorGizmo() })
+    {
+        const PipelineHandle rgba = bind(Format::RGBA8_UNORM_SRGB, pass);
+        const PipelineHandle bgra = bind(Format::BGRA8_UNORM_SRGB, pass);
+        CHECK_EQ(ctx, format(rgba), Format::RGBA8_UNORM_SRGB);
+        CHECK_EQ(ctx, format(bgra), Format::BGRA8_UNORM_SRGB);
+        CHECK(ctx, bind(Format::RGBA8_UNORM_SRGB, pass) == rgba);
+        CHECK(ctx, bind(Format::BGRA8_UNORM_SRGB, pass) == bgra);
+        CHECK_EQ(ctx, format(bind(Format::Unknown, pass)), desc.colorFormat);
+    }
+    // Scene passes draw into the HDR target and ignore the output format.
+    CHECK_EQ(ctx, format(bind(Format::RGBA8_UNORM_SRGB, StandardRenderPasses::Opaque())), desc.colorFormat);
+    runtime.Shutdown();
+}
+
 static void TestNormalGraphShaders(test::TestContext& ctx)
 {
     const auto root = PathFromUtf8(KROM_SOURCE_DIR) / "shaders";
@@ -11985,6 +12046,7 @@ int RunRendererTests()
         .Add("ShaderRuntime IBL variant inactive", TestShaderRuntimeDoesNotUseIBLVariantWithoutEnvironment)
         .Add("ShaderRuntime background variant compile", TestShaderRuntimeCompilesVariantsInBackground)
         .Add("ShaderRuntime shadow and SSR variant fallbacks", TestForwardVariantFallbacks)
+        .Add("ShaderRuntime one pipeline per output format", TestOutputFormatPipelines)
         .Add("ShaderRuntime IBL variant rebuild", TestShaderRuntimeRebuildsShaderVariantOnEnvironmentToggle)
         .Add("ShaderVariant cache",      TestShaderVariantCache)
         .Add("RenderSystem uses host job system", TestRenderSystemUsesHostJobSystem)

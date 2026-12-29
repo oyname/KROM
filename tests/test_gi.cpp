@@ -3374,6 +3374,16 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
+        { "rc_select64.cs", "#define RC_EMITTER_SELECT 1\n#define RC_PARALLEL_SELECT 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_trace32.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 4\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_trace128.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 16\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_mark128.cs", "#define RC_MARK 1\n#define RC_TILE_X 16\n#define RC_TILE_Y 8\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_args32.cs", "#define RC_ARGS 1\n#define RC_BATCH_BINS 1\n#define RC_BIN_THREADS 32\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_clear128.cs", "#define RC_CLEAR_BINS 1\n#define RC_BIN_THREADS 128\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_accumulate256.cs", "#define RC_ACCUMULATE 1\n#define RC_BATCH_BINS 1\n#define RC_BIN_THREADS 256\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_batch_args.cs", "#define RC_BATCH_BINS 1\n#define RC_ARGS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_batch_clear_bins.cs", "#define RC_BATCH_BINS 1\n#define RC_CLEAR_BINS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_batch_accumulate.cs", "#define RC_BATCH_BINS 1\n#define RC_ACCUMULATE 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "probe_sobol.ps", "#define SC_PROBE_SOBOL 1\n#define SC_GATHER_RAYS 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
         { "diffuse_filter.ps", "#define SC_DIFFUSE_FILTER 1\n#define SC_GATHER_FILTER 1\n#include \"surface_cache_gather.hlsl\"\n", assets::ShaderStage::Fragment },
         { "group_cell_rays.cs", "#define SC_KERNEL_TRACE 1\n#define SC_GROUP_CELL_RAYS 1\n#include \"surface_cache_update.hlsl\"\n", assets::ShaderStage::Compute },
@@ -6025,7 +6035,7 @@ bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3
     // The work buffer of the shader: up to the key histograms (RC_EMITTER_KEY_HISTOGRAM).
     const uint32_t countWord = 16u + 4u * Res::kSlots;          // RC_EMITTER_COUNT
     const uint32_t listWord = countWord + 1u;                   // RC_EMITTER_LIST
-    const uint32_t workWords = listWord + 64u * 17u + 256u + 6u + 5u * 256u;
+    const uint32_t workWords = listWord + 64u * 17u + Res::kSelectionWords;
     const std::vector<uint32_t> zeroWork(workWords, 0u);
     D3D11_BUFFER_DESC workDesc{};
     workDesc.ByteWidth = workWords * 4u;
@@ -6111,7 +6121,7 @@ bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3
 }
 #endif
 
-void TestEmitterSelectionOnWarp(test::TestContext& ctx)
+void CheckEmitterSelectionOnWarp(test::TestContext& ctx, bool parallel)
 {
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     using Microsoft::WRL::ComPtr;
@@ -6133,7 +6143,9 @@ void TestEmitterSelectionOnWarp(test::TestContext& ctx)
         cs.stage = assets::ShaderStage::Compute;
         cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         cs.entryPoint = "main";
-        cs.sourceCode = rc::kRadianceCascadesKernelHlsl[kernelIds[k]];
+        if (parallel && kernelIds[k] == Res::kEmitterSelect)
+            cs.sourceCode = "#define RC_PARALLEL_SELECT 1\n";
+        cs.sourceCode += rc::kRadianceCascadesKernelHlsl[kernelIds[k]];
         assets::CompiledShaderArtifact compiled{};
         std::string error;
         const bool compiledOk = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
@@ -6238,9 +6250,13 @@ void TestEmitterSelectionOnWarp(test::TestContext& ctx)
     }
 #else
     (void)ctx;
+    (void)parallel;
     std::fprintf(stdout, "  # test_gi.cpp: no DX11 backend, WARP emitter selection skipped\n");
 #endif
 }
+
+void TestEmitterSelectionOnWarp(test::TestContext& ctx) { CheckEmitterSelectionOnWarp(ctx, false); }
+void TestParallelEmitterSelectionOnWarp(test::TestContext& ctx) { CheckEmitterSelectionOnWarp(ctx, true); }
 
 // =============================================================================
 // Package 3: radiance cache
@@ -8036,6 +8052,7 @@ int RunGiTests()
          .Add("Surface cache: mixed TLAS and BLAS traversal on WARP", TestSurfaceCacheMixedTraversal)
          .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
          .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)
+         .Add("Parallel emitter selection on WARP: the strongest 64, the same every run", TestParallelEmitterSelectionOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
          .Add("Radiance cache settles with fewer rays than cells (furnace, WARP)", TestSurfaceCacheFurnaceSmallBudgetOnWarp)
          .Add("Radiance cache knows the wall behind the camera (furnace, WARP)", TestSurfaceCacheFurnaceFixedCameraOnWarp)
