@@ -22,7 +22,6 @@
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
-#include "addons/scene_bvh/PrepareWideBvh.hpp"
 #include "addons/scene_bvh/OpacityBakeResult.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "renderer/MaterialGraphBinding.hpp"
@@ -2108,34 +2107,6 @@ void TestSceneBvhLocalMotion(test::TestContext& ctx)
     CHECK(ctx, CompareSceneWithBruteForce(scene, brute, keys, rays) * 1000u <= rays.size());
 }
 
-void TestParallelWideBvh(test::TestContext& ctx)
-{
-    const auto cube = BuildShared(MakeCube(0.5f));
-    std::vector<SceneBvhInstanceDesc> descs;
-    for (uint32_t i = 0u; i < 1024u; ++i)
-        descs.push_back(MakeInstance(i + 1u, cube, Mat4::Translation({float(i % 32u), 0.f, float(i / 32u)})));
-    jobs::JobSystem pool;
-    pool.Initialize(2u);
-    SceneBvh reference, candidate;
-    const auto equal = [](const auto& a, const auto& b)
-    {
-        return a.size() == b.size() && !a.empty() &&
-               std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0;
-    };
-    for (auto policy : { SceneBvh::WideUpdate::Rebuild, SceneBvh::WideUpdate::AllowRefit })
-    {
-        reference.Update(descs);
-        candidate.Update(descs);
-        CHECK(ctx, renderer::addons::scene_bvh::PrepareWideBvh(candidate, policy, pool));
-        CHECK(ctx, equal(reference.WideTlasNodes(policy), candidate.WideTlasNodes(policy)));
-        CHECK(ctx, equal(reference.WideBlasNodes(), candidate.WideBlasNodes()));
-        CHECK(ctx, equal(reference.WideInstances(), candidate.WideInstances()));
-        descs[17].objectToWorld = Mat4::Translation({17.f, 0.1f, 0.f});
-        ++descs[17].transformVersion;
-    }
-    pool.Shutdown();
-}
-
 void TestSceneBvhUnchangedScene(test::TestContext& ctx)
 {
     const auto blas = BuildShared(MakeCube(0.5f));
@@ -3403,7 +3374,6 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
-        { "rc_compact_args.cs", "#define RC_ARGS 1\n#define RC_INIT_LIST 1\n#define RC_BATCH_BINS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_select64.cs", "#define RC_EMITTER_SELECT 1\n#define RC_PARALLEL_SELECT 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_trace32.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 4\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_trace128.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 16\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
@@ -3528,11 +3498,6 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
     CHECK(ctx, source.find("RC_RAY_GUIDE = RC_GUIDE + 4u * 4096u;") != std::string::npos);
     CHECK(ctx, Res::RecordsFit(1280u, 720u));     // 2560 x 1440
     CHECK(ctx, !Res::RecordsFit(1920u, 1080u));   // 3840 x 2160
-    constexpr uint32_t maxList = (3u * Res::kBins + 2u * Res::kDepthBins - 1u) / 13u;
-    CHECK(ctx, Res::ListFits(maxList, 1u) && !Res::ListFits(maxList + 1u, 1u));
-    CHECK(ctx, Res::ListFits(1280u, 720u) && !Res::ListFits(1920u, 1080u));
-    CHECK(ctx, !Res::ListFits(0xffffffffu, 0xffffffffu));
-    CHECK(ctx, (maxList + 31u) / 32u <= 65535u);
     CHECK(ctx, !rc::RadianceCascadesSettings{}.adaptiveHemisphere);
     CHECK(ctx, rc::RadianceCascadesMemory(1u) < 175ull * 1048576ull);
     CHECK(ctx, rc::RadianceCascadesMemory(2u) < 260ull * 1048576ull);
@@ -8024,7 +7989,6 @@ int RunGiTests()
          .Add("Scene BVH: instances with rotation and non-uniform scale", TestSceneBvhInstancesVsBruteForce)
          .Add("Scene BVH: move, refit and rebuild", TestSceneBvhMoveRefitAndRebuild)
          .Add("Scene BVH: many small rotations preserve hits", TestSceneBvhLocalMotion)
-         .Add("Scene BVH: parallel preparation preserves GPU buffers", TestParallelWideBvh)
          .Add("Scene BVH: unchanged scene keeps its version", TestSceneBvhUnchangedScene)
          .Add("Scene BVH: stationary GI preserves reflection instances", TestSceneBvhStationaryTlas)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)

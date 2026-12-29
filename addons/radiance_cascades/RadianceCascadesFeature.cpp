@@ -43,12 +43,6 @@ const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_FLOW "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
     RC_FLOW "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
     RC_KERNEL("RC_ARGS"),
-    "#define RC_BUILD_LIST 1\n" RC_KERNEL("RC_TRACE"),
-    "#define RC_BUILD_LIST 1\n" RC_KERNEL_MS("RC_TRACE"),
-    RC_FLOW "#define RC_USE_LIST 1\n" RC_KERNEL("RC_TRACE"),
-    RC_FLOW "#define RC_USE_LIST 1\n" RC_KERNEL_MS("RC_TRACE"),
-    RC_FLOW "#define RC_USE_LIST 1\n#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
-    RC_FLOW "#define RC_USE_LIST 1\n#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_clear.cs", "radiance_cascades_mark.cs", "radiance_cascades_mark_ms.cs",
@@ -59,8 +53,6 @@ const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_emitter_power.cs", "radiance_cascades_emitter_select.cs",
     "radiance_cascades_emitter_sort.cs",
     "radiance_cascades_trace_opaque.cs", "radiance_cascades_trace_opaque_ms.cs", "radiance_cascades_args.cs",
-    "rc_build_list.cs", "rc_build_list_ms.cs", "rc_list_trace.cs", "rc_list_trace_ms.cs",
-    "rc_list_opaque.cs", "rc_list_opaque_ms.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
     RC_KERNEL("RC_OUTPUT"), RC_KERNEL_MS("RC_OUTPUT"), RC_KERNEL("RC_BLUR_X"), RC_KERNEL("RC_BLUR_Y"),
@@ -254,7 +246,6 @@ struct ThreadGroups
     Tile probes{8, 8}, trace{8, 8};
     uint32_t bins = 64;
     uint32_t select = 0; // Zero uses the device default.
-    bool compact = false;
 
     ThreadGroups()
     {
@@ -275,7 +266,6 @@ struct ThreadGroups
         const auto selection = option("KROM_RC_SELECT_THREADS");
         if (selection == "1") select = 1;
         if (selection == "64") select = 64;
-        compact = option("KROM_RC_COMPACT") == "1";
     }
 
     std::string Defines(uint32_t kernel, assets::ShaderTargetProfile profile) const
@@ -290,8 +280,6 @@ struct ThreadGroups
         case Res::kMark: case Res::kMarkMs: case Res::kCount: case Res::kCountMs:
             return probes.Defines();
         case Res::kTrace: case Res::kTraceMs: case Res::kTraceOpaque: case Res::kTraceOpaqueMs:
-        case Res::kListTrace: case Res::kListTraceMs: case Res::kListOpaque: case Res::kListOpaqueMs:
-        case Res::kBuildList: case Res::kBuildListMs:
             return trace.Defines();
         default: return {};
         }
@@ -312,17 +300,13 @@ bool Create(Res& res)
     const auto profile = device.GetShaderTargetProfile();
     for (uint32_t k = 0u; k < Res::kKernelCount; ++k)
     {
-        if (k >= Res::kBuildList && !opts.compact)
-            continue;
         const char* name = kRadianceCascadesKernelNames[k];
         std::string source = opts.Defines(k, profile) + kRadianceCascadesKernelHlsl[k];
-        if (k == Res::kArgs && opts.compact)
-            source.insert(0, "#define RC_INIT_LIST 1\n");
         if (BatchBins() && (k == Res::kClearBins || k == Res::kAccumulate || k == Res::kArgs))
             source.insert(0, "#define RC_BATCH_BINS 1\n");
         res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, source.c_str(), name);
         res.pipelines[k] = sc::CreateSurfaceCacheCompute(device, res.shaders[k], name);
-        if (k < Res::kTraceOpaque)
+        if (k != Res::kTraceOpaque && k != Res::kTraceOpaqueMs && k != Res::kArgs)
             ok = ok && res.pipelines[k].IsValid();
     }
     res.vsFullscreen = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Vertex, sc::kFullscreenVsHlsl,
@@ -347,7 +331,7 @@ bool Create(Res& res)
     if (device.SupportsDispatchIndirect() && res.pipelines[Res::kArgs].IsValid())
     {
         BufferDesc desc{};
-        desc.byteSize = (Res::kArgsCount + (Threads().compact ? 1u : 0u)) * sizeof(DispatchIndirectArgs);
+        desc.byteSize = Res::kArgsCount * sizeof(DispatchIndirectArgs);
         desc.type = BufferType::Raw;
         desc.usage = ResourceUsage::UnorderedAccess | ResourceUsage::IndirectArgs;
         desc.access = MemoryAccess::GpuOnly;
@@ -595,8 +579,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     std::array<BufferHandle, Res::kCascades> params{};
     const auto prepare = [&](uint32_t kernel, uint32_t cascade)
     {
-        const bool withDepth = kernel == Res::kMark || kernel == Res::kCount || kernel == Res::kTrace ||
-                               kernel == Res::kBuildList || kernel == Res::kListTrace || kernel == Res::kListOpaque;
+        const bool withDepth = kernel == Res::kMark || kernel == Res::kCount || kernel == Res::kTrace;
         c.cascade = cascade;
         const uint32_t variant = withDepth && msaa ? 1u : 0u;
         if (kernel == Res::kTrace && scene.opaqueOnly && res.pipelines[Res::kTraceOpaque + variant].IsValid())
@@ -626,8 +609,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         static constexpr const char* labels[] = {
             "Clear", "Mark", "MarkMS", "Count", "CountMS", "Gather", "Chain", "ClearBins",
             "Trace", "TraceMS", "Accumulate", "Merge", "Irradiance", "Emitters", "Emissive",
-            "Reduce", "EmitterPower", "EmitterSelect", "EmitterSort", "TraceOpaque", "TraceOpaqueMS", "Args",
-            "BuildList", "BuildListMS", "ListTrace", "ListTraceMS", "ListOpaque", "ListOpaqueMS"
+            "Reduce", "EmitterPower", "EmitterSelect", "EmitterSort", "TraceOpaque", "TraceOpaqueMS", "Args"
         };
         static_assert(std::size(labels) == Res::kKernelCount);
         char name[48];
@@ -730,23 +712,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             run(Res::kEmitterSort, 0u, 1u);
             // Flatten the ray ranges and prepare light selection from this frame's sorted list.
             run(Res::kChain, 0u, Groups(Res::kPool[0]));
-            const auto x = tiles(c.size[0], threads.trace.x), y = tiles(c.size[1], threads.trace.y);
-            const uint32_t variant = msaa ? 1u : 0u;
-            const auto listKernel = scene.opaqueOnly ? Res::kListOpaque : Res::kListTrace;
-            const bool available = res.pipelines[listKernel + variant].IsValid();
-            if (threads.compact && available && res.args.IsValid() && res.pipelines[Res::kBuildList + variant].IsValid()
-                && Res::ListFits(c.size[0], c.size[1]))
-            {
-                static_assert(Res::kArgsList == 9u);
-                cmd.TransitionResource(res.args, ResourceState::IndirectArg, ResourceState::UnorderedAccess);
-                cmd.SetUnorderedAccess(kArgsUav, res.args, stage);
-                run(Res::kBuildList, 0u, x, y);
-                cmd.SetUnorderedAccess(kArgsUav, BufferHandle::Invalid(), stage);
-                cmd.TransitionResource(res.args, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
-                runProbes(listKernel, 0u, Res::kArgsList, 0u);
-            }
-            else
-                run(Res::kTrace, 0u, x, y);
+            run(Res::kTrace, 0u, tiles(c.size[0], threads.trace.x), tiles(c.size[1], threads.trace.y));
         });
         timed("Emissive", [&] { runProbes(Res::kEmissive, 0u, Res::kArgsProbes, Res::kPool[0]); });
     }

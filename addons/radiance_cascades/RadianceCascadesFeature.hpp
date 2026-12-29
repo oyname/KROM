@@ -121,8 +121,7 @@ struct RadianceCascadesResources
     {
         kClear = 0, kMark, kMarkMs, kCount, kCountMs, kGather, kChain, kClearBins, kTrace, kTraceMs,
         kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kReduce, kEmitterPower, kEmitterSelect, kEmitterSort,
-        kTraceOpaque, kTraceOpaqueMs, kArgs, kBuildList, kBuildListMs,
-        kListTrace, kListTraceMs, kListOpaque, kListOpaqueMs, kKernelCount
+        kTraceOpaque, kTraceOpaqueMs, kArgs, kKernelCount
     };
     // The records RC_ARGS writes (DispatchIndirectArgs): the directions of the probes a
     // cascade has, in groups of 64 and of 128, and a group per probe of cascade 0.
@@ -130,11 +129,6 @@ struct RadianceCascadesResources
     {
         kArgsBins64 = 0, kArgsBins128 = kCascades, kArgsProbes = 2u * kCascades, kArgsCount
     };
-    static constexpr uint32_t kArgsList = kArgsCount;
-    static constexpr bool ListFits(uint32_t w, uint32_t h)
-    {
-        return uint64_t(w) * h <= (3ull * kBins + 2ull * kDepthBins - 1u) / 13u;
-    }
     enum Output : uint32_t
     {
         kOutput = 0, kOutputMs, kBlurX, kBlurY, kUpsample, kUpsampleMs, kTemporal, kOutputCount

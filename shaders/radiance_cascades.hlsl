@@ -139,12 +139,6 @@ static const uint RC_PROBE_SUMS = 4u * RC_BINS + 2u * RC_DEPTH_BINS;
 static const uint RC_RECORD_WORDS = 12u;
 bool RcRecordsFit(uint2 size) { return size.x * size.y <= (RC_PROBE_SUMS - RC_BINS) / RC_RECORD_WORDS; }
 bool RcSparseBins() { return RcRecordsFit(rcSize); }
-#if defined(RC_INIT_LIST) || defined(RC_BUILD_LIST) || defined(RC_USE_LIST)
-// The list grows down from the probe sums. The renderer checks the space
-// for both the list and the sparse records before dispatching either kernel.
-static const uint RC_LIST_COUNT = RC_PROBE_SUMS - 1u;
-static const uint RC_LIST_ARGS = 9u * 12u;
-#endif
 // The high 16 bits store two bits per link (depth only, ended, passed).
 uint RcContribution(uint index, bool passed, bool ends) { return (passed ? (ends ? 1u : 2u) : 0u) << (index * 2u); }
 uint RcContributionKind(uint info, uint index) { return (info >> (16u + index * 2u)) & 3u; }
@@ -1181,13 +1175,6 @@ void main(uint3 id : SV_DispatchThreadID)
     // 128-wide records remain mandatory for the ordered merge.
     gArgs.Store3(0u, RcDispatchBins(totalGroups));
 #endif
-#ifdef RC_INIT_LIST
-    if (rcSize.x * rcSize.y <= (RC_LIST_COUNT - RC_BINS) / (RC_RECORD_WORDS + 1u))
-    {
-        gBins[RC_LIST_COUNT] = 0u;
-        gArgs.Store3(RC_LIST_ARGS, uint3(0u, 1u, 1u));
-    }
-#endif
     gArgs.Store3(2u * RC_CASCADES * 12u, uint3(min(gWork[0], RC_POOL[0]), 1u, 1u));
 }
 
@@ -1636,22 +1623,9 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
 }
 
 #elif defined(RC_TRACE)
-#ifdef RC_BUILD_LIST
-RWByteAddressBuffer gArgs : register(u3);
-#endif
 [numthreads(RC_TILE_X, RC_TILE_Y, 1)]
-#ifdef RC_USE_LIST
-void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex, uint3 group : SV_GroupID)
-#else
 void main(uint3 id : SV_DispatchThreadID)
-#endif
 {
-#ifdef RC_USE_LIST
-    const uint index = group.x * (RC_TILE_X * RC_TILE_Y) + lane;
-    if (index >= gBins[RC_LIST_COUNT]) return;
-    const uint pixel = gBins[RC_LIST_COUNT - 1u - index];
-    id.xy = uint2(pixel % rcSize.x, pixel / rcSize.x);
-#endif
     RcInitDepthSize();
     float3 P, n; float viewDepth;
     uint lod; float next;
@@ -1662,13 +1636,11 @@ void main(uint3 id : SV_DispatchThreadID)
     if (originSlot == 0u || originSlot == RC_NONE)
         return;
     const uint slot = originSlot - 1u;
-#ifndef RC_USE_LIST
     // Cycle over 8x4 blocks (one 32-lane warp). Keep the aimed and
     // hemisphere samples paired, including the secondary LOD.
     const uint phase = id.x / 8u + id.y / 4u + rcFrame;
     if ((phase & gWork[RcInfo(0u, slot) + 2u]) != 0u)
         return;
-#endif
     // The place of the texel in an order spread evenly over the image, another one
     // every frame.
     const float order = frac(52.9829189f * frac(dot(float2(id.xy), float2(0.06711056f, 0.00583715f))) +
@@ -1676,22 +1648,8 @@ void main(uint3 id : SV_DispatchThreadID)
     // Fast mode: a probe seen up close covers thousands of texels. Only a share of them
     // sends rays, evenly spread over the image and changing from frame to frame. The
     // bins and the aimed samples average over the rays there are.
-#ifndef RC_USE_LIST
     if (rcRayCap != 0u && order >= (float)rcRayCap)
         return;
-#endif
-#ifdef RC_BUILD_LIST
-    // Preserve aimed-only texels too. Do not assign sample IDs in this pass.
-    uint at;
-    InterlockedAdd(gBins[RC_LIST_COUNT], 1u, at);
-    gBins[RC_LIST_COUNT - 1u - at] = id.y * rcSize.x + id.x;
-    const uint width = RC_TILE_X * RC_TILE_Y;
-    if (at % width == 0u)
-    {
-        uint ignored;
-        gArgs.InterlockedMax(RC_LIST_ARGS, at / width + 1u, ignored);
-    }
-#else
     // Fewer rays with the adaptive hemisphere. Not for a probe without a guide (just come
     // into view), and the texel still aims at the lamps, which the guide does not help.
     const uint previous = rcGuideRays != 0u ? gWork[RcInfo(0u, slot) + 3u] : RC_NONE;
@@ -1940,7 +1898,6 @@ void main(uint3 id : SV_DispatchThreadID)
         gBins[record + 2u] = add.b;
         gBins[record + 3u] = (flags << 16u) | (uint)(min(t, 655.0f) * 100.0f);
     }
-#endif
 }
 
 #elif defined(RC_ACCUMULATE)

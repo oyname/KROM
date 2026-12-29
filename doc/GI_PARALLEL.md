@@ -1,13 +1,12 @@
 # Parallele Vorbereitung der Radiance Cascades
 
-Der Vergleich basiert auf Commit `09d8d90` aus PR #185. Alle drei Optionen
+Der Vergleich basiert auf Commit `09d8d90` aus PR #185. Beide Optionen
 sind standardmäßig aus und werden vor dem Prozessstart gesetzt.
 
 | Umgebungsvariable | Wirkung bei Wert 1 |
 |---|---|
 | `KROM_OPT_RC_BATCH` | ClearBins und Accumulate verarbeiten je vier Kaskaden mit einem gemeinsamen Dispatch. |
 | `KROM_OPT_RC_OVERLAP` | Vulkan synchronisiert unabhängige Sonden- und Emitter-Schritte gemeinsam. Bei abgeschaltetem Batching gilt das auch für die vier ClearBins- bzw. Accumulate-Aufrufe. |
-| `KROM_OPT_BVH_PREPARE` | Ab 512 Instanzen bereiten zwei Jobs die geänderten BVH-Daten vor, wenn mindestens zwei Worker verfügbar sind. Der Upload bleibt auf dem Renderthread. |
 
 ## Abhängigkeiten
 
@@ -43,8 +42,6 @@ verwenden. `tests/gallery_gpu_passes.py` summiert die GI-Pässe je Bild
 ohne doppelte Zählung der Detailmessungen. `tests/gi_cascade_batches.py`
 prüft mit DXC, spirv-val und wgpu die indirekten Argumente sowie die
 Zuordnung bei leeren, teilweise belegten, vollen und überbelegten Kaskaden.
-Der Engine-Test mit 1024 Instanzen vergleicht die seriellen und parallelen
-GPU-Puffer bei Neuaufbau und Refit byteweise.
 
 ## Messung auf der GTX 1660 SUPER
 
@@ -61,9 +58,7 @@ die Mediane der drei jeweiligen Laufstatistiken in Millisekunden.
 | Radiance Cascades vor Filterung, Median | 0,976 | 0,912 |
 | Davon Accumulate, Median | 0,157 | 0,136 |
 
-Die kleine Szene erreicht die Schwelle für die parallele BVH-Vorbereitung
-nicht. Die Messung belegt daher nur die Wirkung der GPU-Änderungen in
-dieser Szene. Die Laufzeiten der übrigen Pässe schwanken.
+Die Laufzeiten der übrigen Pässe schwanken.
 
 Die 480 synchronisierten Bilder je Variante umfassen Ruhe, Kamerafahrt,
 Stopp und einen bewegten Würfel. In diesen vier Abschnitten betrug die
@@ -74,7 +69,7 @@ Im untersuchten Bodenausschnitt betrug der größte Sprung zwischen
 aufeinanderfolgenden Bildern in Ruhe und nach dem Stopp jeweils eine Stufe.
 Im Bereich der weichen Schattenkante waren bereits in #185 einzelne
 Sprünge bis 78 Stufen messbar, ebenso im Versuch. Diese Schwankungen
-bleiben offen. Die drei Versuchsschalter bleiben aus. Die Bildprüfung
+bleiben offen. Beide Versuchsschalter bleiben aus. Die Bildprüfung
 unter DirectX 11, bei höheren Auflösungen und in größeren Szenen steht aus.
 
 ## Threadgruppengrößen
@@ -172,20 +167,3 @@ In drei abwechselnden Durchläufen ohne Blender lag die bisherige Referenz
 Threads für die Lichtauswahl und 128 für die Bins erreichte 1,535 / 1,529 /
 1,530 ms. Das ergibt rund 1,1 % weniger Zeit im Median. Der frühere große
 Abstand unter konkurrierender Last ließ sich nicht wiederholen.
-
-## Kompakte Strahlenliste
-
-Mit `KROM_RC_COMPACT=1` sammelt ein zusätzlicher Pass aktive Texel
-einschließlich der reinen Lichtproben. Trace liest die Liste per
-DispatchIndirect. Die Liste wächst rückwärts vom Ende des freien Bereichs
-bis zu den Strahlendaten. Pro Texel belegen Daten und Index zusammen
-13 Wörter. Hinzu kommen ein Zähler und zwölf Bytes im indirekten
-Argumentpuffer. Über der Kapazität oder ohne indirekte Dispatches
-bleibt der normale Trace aktiv.
-
-`tests/gi_ray_list.py` prüft für 32, 64 und 128 Threads leere Listen,
-Restgruppen, die beiden Grenzen und die genau einmalige Verarbeitung
-der aktiven Texel. Die Reihenfolge der atomaren Zuteilung kann sich
-ändern. Frühere Tests zeigten Helligkeitsunterschiede auf dem glatten
-Boden und einzelne Sprünge an der weichen Schattenkante. Die Liste
-bleibt standardmäßig aus. Der DX11-Bildvergleich steht aus.
