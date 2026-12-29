@@ -3403,6 +3403,7 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
+        { "rc_compact_clear.cs", "#define RC_CLEAR_BINS 1\n#define RC_INIT_LIST 1\n#define RC_BATCH_BINS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_compact_args.cs", "#define RC_ARGS 1\n#define RC_INIT_LIST 1\n#define RC_BATCH_BINS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_select64.cs", "#define RC_EMITTER_SELECT 1\n#define RC_PARALLEL_SELECT 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_trace32.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 4\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },

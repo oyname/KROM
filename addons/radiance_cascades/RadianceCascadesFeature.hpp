@@ -121,7 +121,7 @@ struct RadianceCascadesResources
     {
         kClear = 0, kMark, kMarkMs, kCount, kCountMs, kGather, kChain, kClearBins, kTrace, kTraceMs,
         kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kReduce, kEmitterPower, kEmitterSelect, kEmitterSort,
-        kTraceOpaque, kTraceOpaqueMs, kArgs, kBuildList, kBuildListMs,
+        kTraceOpaque, kTraceOpaqueMs, kArgs, kBuildList, kBuildListMs, kRankList,
         kListTrace, kListTraceMs, kListOpaque, kListOpaqueMs, kKernelCount
     };
     // The records RC_ARGS writes (DispatchIndirectArgs): the directions of the probes a

@@ -45,6 +45,7 @@ const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_ARGS"),
     "#define RC_BUILD_LIST 1\n" RC_KERNEL("RC_TRACE"),
     "#define RC_BUILD_LIST 1\n" RC_KERNEL_MS("RC_TRACE"),
+    RC_KERNEL("RC_RANK_LIST"),
     RC_FLOW "#define RC_USE_LIST 1\n" RC_KERNEL("RC_TRACE"),
     RC_FLOW "#define RC_USE_LIST 1\n" RC_KERNEL_MS("RC_TRACE"),
     RC_FLOW "#define RC_USE_LIST 1\n#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
@@ -59,7 +60,7 @@ const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_emitter_power.cs", "radiance_cascades_emitter_select.cs",
     "radiance_cascades_emitter_sort.cs",
     "radiance_cascades_trace_opaque.cs", "radiance_cascades_trace_opaque_ms.cs", "radiance_cascades_args.cs",
-    "rc_build_list.cs", "rc_build_list_ms.cs", "rc_list_trace.cs", "rc_list_trace_ms.cs",
+    "rc_build_list.cs", "rc_build_list_ms.cs", "rc_rank_list.cs", "rc_list_trace.cs", "rc_list_trace_ms.cs",
     "rc_list_opaque.cs", "rc_list_opaque_ms.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
@@ -287,7 +288,7 @@ struct ThreadGroups
             return probes.Defines();
         case Res::kTrace: case Res::kTraceMs: case Res::kTraceOpaque: case Res::kTraceOpaqueMs:
         case Res::kListTrace: case Res::kListTraceMs: case Res::kListOpaque: case Res::kListOpaqueMs:
-        case Res::kBuildList: case Res::kBuildListMs:
+        case Res::kBuildList: case Res::kBuildListMs: case Res::kRankList:
             return trace.Defines();
         default: return {};
         }
@@ -311,7 +312,7 @@ bool Create(Res& res)
             continue;
         const char* name = kRadianceCascadesKernelNames[k];
         std::string source = opts.Defines(k) + kRadianceCascadesKernelHlsl[k];
-        if (k == Res::kArgs && opts.compact)
+        if ((k == Res::kArgs || k == Res::kClearBins) && opts.compact)
             source.insert(0, "#define RC_INIT_LIST 1\n");
         if (BatchBins() && (k == Res::kClearBins || k == Res::kAccumulate || k == Res::kArgs))
             source.insert(0, "#define RC_BATCH_BINS 1\n");
@@ -622,7 +623,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             "Clear", "Mark", "MarkMS", "Count", "CountMS", "Gather", "Chain", "ClearBins",
             "Trace", "TraceMS", "Accumulate", "Merge", "Irradiance", "Emitters", "Emissive",
             "Reduce", "EmitterPower", "EmitterSelect", "EmitterSort", "TraceOpaque", "TraceOpaqueMS", "Args",
-            "BuildList", "BuildListMS", "ListTrace", "ListTraceMS", "ListOpaque", "ListOpaqueMS"
+            "BuildList", "BuildListMS", "RankList", "ListTrace", "ListTraceMS", "ListOpaque", "ListOpaqueMS"
         };
         static_assert(std::size(labels) == Res::kKernelCount);
         char name[48];
@@ -730,7 +731,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             const auto listKernel = scene.opaqueOnly ? Res::kListOpaque : Res::kListTrace;
             const bool available = res.pipelines[listKernel + variant].IsValid();
             if (threads.compact && available && res.args.IsValid() && res.pipelines[Res::kBuildList + variant].IsValid()
-                && Res::ListFits(c.size[0], c.size[1]))
+                && res.pipelines[Res::kRankList].IsValid() && Res::ListFits(c.size[0], c.size[1]))
             {
                 static_assert(Res::kArgsList == 9u);
                 cmd.TransitionResource(res.args, ResourceState::IndirectArg, ResourceState::UnorderedAccess);
@@ -738,6 +739,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 run(Res::kBuildList, 0u, x, y);
                 cmd.SetUnorderedAccess(kArgsUav, BufferHandle::Invalid(), stage);
                 cmd.TransitionResource(res.args, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
+                runProbes(Res::kRankList, 0u, Res::kArgsList, 0u);
                 runProbes(listKernel, 0u, Res::kArgsList, 0u);
             }
             else
