@@ -46,6 +46,40 @@ Zuordnung bei leeren, teilweise belegten, vollen und überbelegten Kaskaden.
 Der Engine-Test mit 1024 Instanzen vergleicht die seriellen und parallelen
 GPU-Puffer bei Neuaufbau und Refit byteweise.
 
+## BVH und Rotation in level 3
+
+Bei `KROM_OPT_BVH_PREPARE=1` bereitet ein Job den breiten TLAS vor.
+Der zweite erzeugt die breiten Instanzdaten, ordnet die Materialindizes
+in Instanzreihenfolge zu und prüft beim Kopieren die Opazität. Beide
+Jobs müssen vor dem Upload fertig sein. Bei kleinen Szenen, unveränderter
+Geometrie oder nur einer geänderten Tabelle bleibt die Arbeit seriell.
+
+Für den Vergleich eine Kopie des DemoProject mit passendem Skriptmodul
+verwenden. Vor `krom_editor_loading_tests --perf <krom-project.json>`
+die Variablen `KROM_PERF_SCENE="level 3"`, `KROM_PERF_PLAY=1`,
+`KROM_PERF_ROTATION=1`, `KROM_PERF_GAME_HEIGHT=540` und
+`KROM_OPT_BVH_PREPARE=1` setzen. Der Test fokussiert die Spielansicht
+und drückt Taste 2 vor der Messung. Bei 500 Drachen und 500 Autos
+muss der Editor 2.006 Entitäten und 2.002 Render-Proxies melden.
+
+Vergleich mit 18022b7 bei eingeschalteter paralleler Vorbereitung,
+i5-10400F, GTX 1660 SUPER, Vulkan, 960 × 540, GI aktiv. Drei Läufe
+pro Variante mit je 300 Messbildern. Temporäre CPU-Zeitstempel vom
+Ende der Szenenaktualisierung bis einschließlich Upload erfassten
+2.000 bewegte von 2.001 BVH-Instanzen. Der Median sank von 0,229 auf
+0,197 ms. Das 95. Perzentil stieg von 0,358 auf 0,420 ms. Die mittlere
+Bildzeit lag bei 10,35 bzw. 10,29 ms. Die Messbereiche überschneiden
+sich. Ein stabiler FPS-Gewinn ist nicht belegt.
+
+In je 120 Bildern mit Rotation und festem Zeitschritt (60 Hz) betrug
+die mittlere absolute RGB-Abweichung rund 0,055 von 255. Die Autos
+erschienen in beiden Aufnahmen sehr hell. In Room 2 (unter 512 Instanzen)
+blieben die bekannten Sprünge an der Schattenkante bei ruhender Kamera
+bis 56 und nach dem Anhalten bis 41 Stufen bestehen. Die 480 Bilder mit
+Ruhe, Kamerafahrt, Stopp und bewegtem Würfel prüfen hier den seriellen
+Pfad. Der DX11-Vergleich steht
+aus. Die parallele Vorbereitung bleibt standardmäßig deaktiviert.
+
 ## Messung auf der GTX 1660 SUPER
 
 Linux, Vulkan, Room 2 mit rechteckigem Flächenlicht, Strahl-Schatten,

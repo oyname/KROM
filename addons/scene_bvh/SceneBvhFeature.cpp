@@ -231,23 +231,7 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
         if (skinnedPossible && world->bvh.SkinnedCastersSeen())
             EnsureSkinnedBvhPrograms(device, m_skinnedPrograms);
         const bool stationaryGi = (requests & static_cast<uint32_t>(User::StationaryGi)) != 0u;
-        static const bool parallelPrep = [] {
-            const char* value = std::getenv("KROM_OPT_BVH_PREPARE");
-            return value && std::string_view(value) == "1";
-        }();
-        const auto& scene = world->bvh.Scene();
-        // Keep small, unchanged or single-cache updates on the calling thread.
-        if (parallelPrep && scene.InstanceCount() >= 512u && ctx.jobSystem &&
-            ctx.jobSystem->WorkerCount() >= 2u && !ctx.jobSystem->IsWorkerThread() &&
-            scene.GeometryVersion() != world->gpu.uploadedGeometryVersion &&
-            (scene.Version() != world->gpu.uploadedVersion ||
-             scene.BlasPoolVersion() != world->gpu.uploadedInstanceBlasVersion) &&
-            !PrepareWideBvh(scene, WidePolicy(), *ctx.jobSystem))
-        {
-            world->ready = false;
-            return {};
-        }
-        world->ready = m_alpha.Commit(device) && Upload(device, *world, stationaryGi);
+        world->ready = m_alpha.Commit(device) && Upload(device, *world, stationaryGi, ctx.jobSystem);
         std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
         m_alphaStats = m_alpha.GetStats();
         m_skinnedStats = { static_cast<uint32_t>(world->bvh.SkinnedInstances().size()), world->skinned->triangleCount,
@@ -256,7 +240,7 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
     return world->ready ? world : nullptr;
 }
 
-bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world, bool stationaryGi)
+bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world, bool stationaryGi, jobs::JobSystem* pool)
 {
     const collision::SceneBvh& scene = world.bvh.Scene();
     SceneBvhGpu& g = world.gpu;
@@ -277,6 +261,34 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world, bool stati
             m_materialIds.push_back(id);
         return it->second;
     };
+    // Match BvhAlphaMode in scene_bvh_trace.hlsl. Invisible instances also
+    // require the general shader, even if they have no opacity texture.
+    const auto opaque = [](const collision::GpuBvhInstance& instance) {
+        return ((instance.flags >> collision::kSceneBvhAlphaModeShift) & 3u) == 0u;
+    };
+    // Only the instance job touches the material map and staging vector.
+    // Keep insertion order identical to the serial path and join before upload.
+    bool allOpaque = true;
+    const auto prepareInstances = [&](const auto& instances)
+    {
+        m_scratch = instances;
+        for (auto& instance : m_scratch)
+        {
+            instance.materialId = materialIndex(instance.materialId);
+            allOpaque &= opaque(instance);
+        }
+    };
+    static const bool parallelPrep = [] {
+        const char* value = std::getenv("KROM_OPT_BVH_PREPARE");
+        return value && std::string_view(value) == "1";
+    }();
+    const bool updateInstances = scene.Version() != g.uploadedVersion ||
+                                 scene.BlasPoolVersion() != g.uploadedInstanceBlasVersion;
+    const bool parallel = parallelPrep && updateInstances && scene.InstanceCount() >= 512u &&
+                          scene.GeometryVersion() != g.uploadedGeometryVersion &&
+                          pool && pool->WorkerCount() >= 2u && !pool->IsWorkerThread();
+    if (parallel && !PrepareWideBvh(scene, WidePolicy(), *pool, prepareInstances))
+        return false;
     if (scene.BlasPoolVersion() != g.uploadedBlasVersion)
     {
         if (!upload(g.blasNodes, g.blasNodeCapacity, scene.WideBlasNodes(), "SceneBvh_BlasNodes", compute) ||
@@ -323,19 +335,13 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world, bool stati
             world.stationaryNodes = static_cast<uint32_t>(nodes.size());
         }
     }
-    // Match BvhAlphaMode in scene_bvh_trace.hlsl. Invisible instances also
-    // require the general shader, even if they have no opacity texture.
-    const auto opaque = [](const collision::GpuBvhInstance& instance) {
-        return ((instance.flags >> collision::kSceneBvhAlphaModeShift) & 3u) == 0u;
-    };
-    if (scene.Version() != g.uploadedVersion || scene.BlasPoolVersion() != g.uploadedInstanceBlasVersion)
+    if (updateInstances)
     {
-        m_scratch = scene.WideInstances();
-        for (auto& instance : m_scratch)
-            instance.materialId = materialIndex(instance.materialId);
+        if (!parallel)
+            prepareInstances(scene.WideInstances());
         if (!upload(g.instances, g.instanceCapacity, m_scratch, "SceneBvh_Instances"))
             return false;
-        g.opaqueOnly = std::all_of(m_scratch.begin(), m_scratch.end(), opaque);
+        g.opaqueOnly = allOpaque;
         g.uploadedVersion = scene.Version();
         g.uploadedInstanceBlasVersion = scene.BlasPoolVersion();
         g.uploadedAlphaMotion = scene.AlphaMotionVersion();

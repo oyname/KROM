@@ -127,7 +127,7 @@ public:
     [[nodiscard]] const SkinnedBvhPrograms& SkinnedPrograms() const noexcept { return m_skinnedPrograms; }
 
 private:
-    bool Upload(IDevice& device, SceneBvhWorld& world, bool stationaryGi);
+    bool Upload(IDevice& device, SceneBvhWorld& world, bool stationaryGi, jobs::JobSystem* pool);
     std::unordered_map<User, std::function<bool()>> m_users;
     std::unordered_map<uint64_t, std::shared_ptr<SceneBvhWorld>> m_worlds;
     std::unordered_map<uint32_t, uint32_t> m_indexById;
