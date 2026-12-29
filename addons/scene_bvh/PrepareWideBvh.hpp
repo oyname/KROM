@@ -9,9 +9,8 @@ namespace engine::renderer::addons::scene_bvh {
 // WideTlasNodes writes the top-level cache. WideInstances also refreshes the
 // BLAS offsets, so those two caches must stay on the same worker. Both jobs
 // only read the source geometry. All device calls stay on the render thread.
-template<class PrepareInstances>
 inline bool PrepareWideBvh(const collision::SceneBvh& scene, collision::SceneBvh::WideUpdate policy,
-                           jobs::JobSystem& pool, PrepareInstances&& prepareInstances)
+                           jobs::JobSystem& pool)
 {
     const auto result = pool.ParallelFor(2u, [&](size_t begin, size_t end)
     {
@@ -20,7 +19,7 @@ inline bool PrepareWideBvh(const collision::SceneBvh& scene, collision::SceneBvh
             if (job == 0u)
                 (void)scene.WideTlasNodes(policy);
             else
-                prepareInstances(scene.WideInstances());
+                (void)scene.WideInstances();
         }
     }, 1u);
     return result.Succeeded();

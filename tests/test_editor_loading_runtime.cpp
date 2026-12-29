@@ -3855,14 +3855,6 @@ struct EditorLoadingSmokeTest final : IAppScene
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - playStart).count());
         }
         const auto now = std::chrono::steady_clock::now();
-        // The objects in level 3 start at rest. Use the same key as the game view for SingleLoop.
-        if (frames >= 22 && frames <= 38 && app.m_editorFrameCtx->playActive && std::getenv("KROM_PERF_ROTATION"))
-        {
-            app.m_editorFrameCtx->focusGamePanel = true;
-            if (frames == 32 || frames == 34)
-                if (auto* input = context.renderLoop.GetInput())
-                    input->OnKeyEvent({platform::Key::Num2, frames == 32, false});
-        }
         if (frames == 21 || frames == 22)
             std::printf("PERF frame %d after Play took %.0f ms\n", frames - 1,
                 std::chrono::duration<double, std::milli>(now - perfLast).count());

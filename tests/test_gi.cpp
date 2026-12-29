@@ -2126,10 +2126,7 @@ void TestParallelWideBvh(test::TestContext& ctx)
     {
         reference.Update(descs);
         candidate.Update(descs);
-        std::vector<collision::GpuBvhInstance> prepared;
-        CHECK(ctx, renderer::addons::scene_bvh::PrepareWideBvh(candidate, policy, pool,
-            [&](const auto& instances) { prepared = instances; }));
-        CHECK(ctx, equal(reference.WideInstances(), prepared));
+        CHECK(ctx, renderer::addons::scene_bvh::PrepareWideBvh(candidate, policy, pool));
         CHECK(ctx, equal(reference.WideTlasNodes(policy), candidate.WideTlasNodes(policy)));
         CHECK(ctx, equal(reference.WideBlasNodes(), candidate.WideBlasNodes()));
         CHECK(ctx, equal(reference.WideInstances(), candidate.WideInstances()));
