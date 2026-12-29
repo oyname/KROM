@@ -24,6 +24,12 @@ def summarize(folder):
     for frame in frames.values():
         for name, value in frame.items():
             samples[name].append(value)
+        # Sum pass times within each frame before taking percentiles. Detailed
+        # RC timestamps are already included in the main pass.
+        if "RadianceCascades" in frame:
+            samples["Surface cache + radiance cascades"].append(sum(
+                ms for name, ms in frame.items()
+                if "." not in name and name.startswith(("SurfaceCache", "RadianceCascades"))))
         # Child timestamps (.List, .Rays) are already included in SsrTrace.
         group = ("SsrTrace", "SsrFilter", "SsrComposite")
         if all(name in frame for name in group):

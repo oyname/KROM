@@ -108,6 +108,8 @@ struct RadianceCascadesResources
     static constexpr uint32_t kDepthBins = 2621440u;                               // RC_DEPTH_BINS: cascades 0-2
     static constexpr uint32_t Directions(uint32_t cascade) { return 128u << (2u * cascade); }
 
+    // Emitter classes, selection state and five key histograms.
+    static constexpr uint32_t kSelectionWords = 256u + 6u + 5u * 256u;
     static constexpr uint32_t kRayGuideWords = 16u;                                // per probe of cascade 0, RC_RAY_GUIDE
 
     // RcRecordsFit: a record per half-resolution texel fits into the bins. The adaptive
@@ -123,8 +125,8 @@ struct RadianceCascadesResources
         kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kReduce, kEmitterPower, kEmitterSelect, kEmitterSort,
         kTraceOpaque, kTraceOpaqueMs, kArgs, kKernelCount
     };
-    // The records RC_ARGS writes (DispatchIndirectArgs): the directions of the probes a
-    // cascade has, in groups of 64 and of 128, and a group per probe of cascade 0.
+    // RC_ARGS records: configurable bin groups (record 0 only when batched),
+    // fixed 128-bin groups for Merge/Reduce, then one group per cascade-0 probe.
     enum IndirectArgs : uint32_t
     {
         kArgsBins64 = 0, kArgsBins128 = kCascades, kArgsProbes = 2u * kCascades, kArgsCount
