@@ -907,18 +907,28 @@ uint RcBinIndex32(uint2 id)
 #endif
 
 #if defined(RC_BATCH_BINS) && (defined(RC_CLEAR_BINS) || defined(RC_ACCUMULATE))
-// A 256-wide group can span two cascades. Each thread resolves its own offset.
 #undef rcCascade
-// Every probe owns a multiple of 64 bins in both layouts.
-uint RcBinCascade(inout uint localBin)
+// Flatten four ranges of active bins. Read the counters at fixed offsets;
+// the final range check also handles padded groups and direct dispatches.
+bool RcResolveBatchBin(inout uint bin, out uint cascade)
 {
-    [unroll] for (uint c = 0u; c < RC_CASCADES - 1u; ++c)
-    {
-        const uint count = min(gWork[c], RC_POOL[c]) * RcDirections(c);
-        if (localBin < count) return c;
-        localBin -= count;
-    }
-    return RC_CASCADES - 1u; // caller rejects excess threads on a direct dispatch
+    const uint n0 = min(gWork[0], RC_POOL[0]) * RcDirections(0u);
+    const uint n1 = min(gWork[1], RC_POOL[1]) * RcDirections(1u);
+    const uint n2 = min(gWork[2], RC_POOL[2]) * RcDirections(2u);
+    const uint n3 = min(gWork[3], RC_POOL[3]) * RcDirections(3u);
+    const uint middle = n0 + n1;
+    const uint end = middle + (n2 + n3);
+
+    // Upper bound on the exclusive ends skips empty cascades. Resolve per
+    // thread because a 256-wide group can straddle a 128-bin boundary.
+    const bool upper = bin >= middle;
+    const uint pivot = upper ? middle + n2 : n0;
+    const bool right = bin >= pivot;
+    cascade = (upper ? 2u : 0u) + (right ? 1u : 0u);
+    const uint start = right ? pivot : (upper ? middle : 0u);
+    const bool valid = bin < end;
+    bin -= start;
+    return valid;
 }
 #endif
 
@@ -1186,10 +1196,13 @@ void main(uint3 id : SV_DispatchThreadID)
     id.x = RcBinIndex32(id.xy);
 #endif
 #ifdef RC_BATCH_BINS
-    const uint rcCascade = RcBinCascade(id.x);
-#endif
+    uint rcCascade;
+    if (!RcResolveBatchBin(id.x, rcCascade))
+        return;
+#else
     if (RcBinSlot(id.x, rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
         return;
+#endif
     if (RcSparseBins())
     {
         gBins[RC_BIN_BASE[rcCascade] + id.x] = 0u;
@@ -1913,12 +1926,15 @@ void main(uint3 id : SV_DispatchThreadID)
     id.x = RcBinIndex32(id.xy);
 #endif
 #ifdef RC_BATCH_BINS
-    const uint rcCascade = RcBinCascade(id.x);
+    uint rcCascade;
+    if (!RcResolveBatchBin(id.x, rcCascade))
+        return;
+#else
+    if (RcBinSlot(id.x, rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
 #endif
     const uint directions = RcDirections(rcCascade);
     const uint slot = RcBinSlot(id.x, rcCascade);
-    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
-        return;
     const uint bin = RC_BIN_BASE[rcCascade] + id.x;
     const bool withDepth = rcCascade + 1u < RC_CASCADES;
     uint4 sum = 0u;

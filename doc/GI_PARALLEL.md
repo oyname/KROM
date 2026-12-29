@@ -6,13 +6,31 @@ aus und wird vor dem Prozessstart gesetzt.
 
 ## Abhängigkeiten
 
-Jede Sonde belegt ein Vielfaches von 64 Richtungen. Der gemeinsame
-Dispatch mit der Standardgröße ordnet jeder Gruppe genau eine Kaskade zu. Bei voller Belegung
-sind es 57 344 Gruppen. Bei indirekter Ausführung zählt der Shader nur die
-aktiven Gruppen. Der direkte Ersatzpfad verwirft überzählige Threads.
-Die Speicheradressen, Strahlenzahl, zeitliche Gewichtung und Auflösung bleiben
-erhalten. Reduce und Merge laufen von außen nach innen in ihrer bisherigen
-Reihenfolge.
+Jede aktive Sonde belegt je nach Kaskade 128, 512, 2 048 oder 8 192
+Richtungen. Insgesamt passen 3 670 016 Bins in die vier Pools. Bei 64
+Threads sind das höchstens 57 344 Gruppen. Der indirekte Dispatch nutzt
+nur die aktiven Bereiche. Der direkte Ersatzpfad deckt den ganzen Pool ab.
+
+`RcResolveBatchBin` liest die vier Sondenzähler an festen Adressen und
+begrenzt sie vor der Multiplikation auf die Poolgrößen. Für die Anzahlen
+`n0` bis `n3` trennt die Grenze `n0 + n1` das erste Kaskadenpaar vom zweiten.
+Ein zweiter Vergleich mit `n0` oder `n0 + n1 + n2` ergibt die Kaskade.
+Bei Gleichheit geht der Index in den folgenden Bereich. So bleiben auch
+mehrere leere Kaskaden korrekt. Der lokale Index ist die Differenz zum
+Bereichsanfang. Ein Vergleich mit der Gesamtsumme verwirft überzählige
+Threads ohne erneutes Lesen des ausgewählten Zählers. Die Zuordnung gilt
+pro Thread, auch wenn eine Gruppe mit 256 Threads zwei Kaskaden berührt.
+
+Die Aufteilung folgt dem Prinzip, ungleich große Arbeitsbereiche über
+Präfixsummen zu adressieren, wie in [Osama et al., A Programming Model
+for GPU Load Balancing](https://arxiv.org/abs/2301.04792). Hier genügen
+vier Bereiche und zwei Vergleiche zur Bereichswahl. Die Implementierung
+benötigt weder einen zusätzlichen Dispatch noch einen Indexpuffer.
+Die Trennung von Strahlbeiträgen und anschließendem Zusammenführen folgt
+[Freeman et al., Split Radiance Cascades](https://arxiv.org/abs/2607.20384).
+Die Speicheradressen, Strahlenzahl, zeitliche Gewichtung und Auflösung
+bleiben erhalten. Trace bleibt zwischen ClearBins und Accumulate. Reduce
+und Merge laufen von außen nach innen in ihrer bisherigen Reihenfolge.
 
 Die Sondenschritte und die nachfolgende Lichtauswahl verwenden gWork
 (u1, Vulkan-Bindung 49). Nach jedem direkten und indirekten Dispatch
