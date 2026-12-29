@@ -574,6 +574,7 @@ namespace engine::renderer::vulkan {
         RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) override;
         void DestroyRenderTarget(RenderTargetHandle handle) override;
         TextureHandle GetRenderTargetColorTexture(RenderTargetHandle handle) const override;
+        [[nodiscard]] Format GetTextureFormat(TextureHandle handle) const override;
         TextureHandle GetRenderTargetDepthTexture(RenderTargetHandle handle) const override;
 
         ShaderHandle CreateShaderFromSource(const std::string& source, ShaderStageMask stage, const std::string& entryPoint = "main", const std::string& debugName = "") override;

@@ -558,8 +558,8 @@ float4 main(PSInput IN) : SV_TARGET
         {
             ShaderHandle vertexShader = ShaderHandle::Invalid();
             ShaderHandle fxaaShader = ShaderHandle::Invalid();
-            PipelineHandle fxaaPipeline = PipelineHandle::Invalid();
-            Format fxaaFormat = Format::Unknown;
+            // One pipeline per output format: the views of a frame may differ.
+            std::unordered_map<Format, PipelineHandle> fxaaPipelines;
             bool shadersAttempted = false;
 
             ShaderHandle smaaEdgeShader = ShaderHandle::Invalid();
@@ -567,8 +567,7 @@ float4 main(PSInput IN) : SV_TARGET
             ShaderHandle smaaBlendShader = ShaderHandle::Invalid();
             PipelineHandle smaaEdgePipeline = PipelineHandle::Invalid();
             PipelineHandle smaaWeightPipeline = PipelineHandle::Invalid();
-            PipelineHandle smaaBlendPipeline = PipelineHandle::Invalid();
-            Format smaaBlendFormat = Format::Unknown;
+            std::unordered_map<Format, PipelineHandle> smaaBlendPipelines;   // per output format
             TextureHandle smaaAreaTex = TextureHandle::Invalid();
             TextureHandle smaaSearchTex = TextureHandle::Invalid();
             bool smaaAttempted = false;
@@ -576,11 +575,15 @@ float4 main(PSInput IN) : SV_TARGET
 
         void DestroyPostAAGpuResources(IDevice& device, PostAAGpuResources& res)
         {
-            for (PipelineHandle* pipeline : { &res.fxaaPipeline, &res.smaaEdgePipeline,
-                                              &res.smaaWeightPipeline, &res.smaaBlendPipeline })
+            for (PipelineHandle* pipeline : { &res.smaaEdgePipeline, &res.smaaWeightPipeline })
             {
                 if (pipeline->IsValid())
                     device.DestroyPipeline(*pipeline);
+            }
+            for (const auto* pipelines : { &res.fxaaPipelines, &res.smaaBlendPipelines })
+            {
+                for (const auto& [format, pipeline] : *pipelines)
+                    device.DestroyPipeline(pipeline);
             }
             for (ShaderHandle* shader : { &res.vertexShader, &res.fxaaShader, &res.smaaEdgeShader,
                                           &res.smaaWeightShader, &res.smaaBlendShader })
@@ -1395,19 +1398,27 @@ float4 main(PSInput IN) : SV_TARGET
                 // history and the projection its sub-pixel offset by the same rule).
                 params.taaEnabled = postAAMode == PostAAMode::Taa && context.enableDepthPrepass
                     && buildDevice && m_taaResources && EnsureTaaResources(*buildDevice, *m_taaResources);
+                // Tonemapping, post-AA and the overlays draw into the target of the view.
+                const MaterialRuntimeDesc* tonemapRuntime =
+                    context.defaultTonemapMaterial.IsValid() && context.tonemapMaterialSystem
+                    ? MaterialRuntimeBridge::GetRuntimeDesc(*context.tonemapMaterialSystem, context.defaultTonemapMaterial)
+                    : nullptr;
+                const Format materialFormat = tonemapRuntime ? tonemapRuntime->colorFormat : Format::RGBA8_UNORM_SRGB;
+                const Format outputFormat = buildDevice
+                    ? ViewOutputFormat(*buildDevice, context.sceneOutputRT, context.sceneOutputTex,
+                                       context.backbufferRT, context.backbufferTex, materialFormat)
+                    : materialFormat;
                 const bool postAAWanted = postAAMode != PostAAMode::Off && postAAMode != PostAAMode::Taa
                     && !context.externalCallbacks.Has(StandardFrameExecutors::Tonemap)
                     && context.defaultTonemapMaterial.IsValid() && context.tonemapMaterialSystem
                     && buildDevice;
                 if (postAAWanted)
                 {
-                    // Same format the tonemap material pipeline is built for
-                    // (the swapchain format); the post-AA output uses it as well.
-                    const MaterialRuntimeDesc* tonemapRuntime = MaterialRuntimeBridge::GetRuntimeDesc(
-                        *context.tonemapMaterialSystem, context.defaultTonemapMaterial);
-                    if (tonemapRuntime && tonemapRuntime->colorFormat != Format::Unknown)
+                    // The intermediate image has the format of the output, so the
+                    // tonemap pipeline fits both.
+                    if (tonemapRuntime && outputFormat != Format::Unknown)
                     {
-                        params.postAAFormat = tonemapRuntime->colorFormat;
+                        params.postAAFormat = outputFormat;
                         params.postAAEnabled = EnsurePostAAResources(context, postAAMode, params.postAAFormat);
                         params.postAASmaa = params.postAAEnabled && postAAMode == PostAAMode::Smaa;
                     }
@@ -2379,7 +2390,8 @@ float4 main(PSInput IN) : SV_TARGET
                     };
                     callbacks.Register(StandardFrameExecutors::Tonemap,
                         [state, runtimeTonemap, bloomResources, bloomConstants, tonemapResources, tonemapSettings,
-                         sceneExposure = context.useSceneExposure, autoExposureResources](const rendergraph::RGExecContext& execCtx)
+                         sceneExposure = context.useSceneExposure, autoExposureResources,
+                         outputFormat](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!execCtx.cmd || !state->ready)
                                 return;
@@ -2435,13 +2447,18 @@ float4 main(PSInput IN) : SV_TARGET
                                                                             : BufferHandle::Invalid();
                             if (perPassCB.IsValid() && execCtx.device)
                                 tonemapResources->perPassContents.Upload(*execCtx.device, perPassCB, tonemapConstants);
-                            if (!runtimeTonemap->material.shaderRuntime->BindMaterial(*execCtx.cmd,
+                            ShaderRuntime& tonemapShaders = *runtimeTonemap->material.shaderRuntime;
+                            const Format previousFormat = tonemapShaders.GetOutputColorFormat();
+                            tonemapShaders.SetOutputColorFormat(outputFormat);
+                            const bool tonemapBound = tonemapShaders.BindMaterial(*execCtx.cmd,
                                 tonemapMaterialSource,
                                 material,
                                 BufferHandle::Invalid(),
                                 BufferHandle::Invalid(),
                                 perPassCB,
-                                StandardRenderPasses::Postprocess()))
+                                StandardRenderPasses::Postprocess());
+                            tonemapShaders.SetOutputColorFormat(previousFormat);
+                            if (!tonemapBound)
                             {
                                 // Shader still compiling in the background (cold cache):
                                 // skip this frame like any other waiting material.
@@ -2566,14 +2583,16 @@ float4 main(PSInput IN) : SV_TARGET
                     auto postAAResources = m_postAAResources;
                     const bool smaa = params.postAASmaa;
                     callbacks.Register(StandardFrameExecutors::PostAA,
-                        [state, postAAResources, smaa](const rendergraph::RGExecContext& execCtx)
+                        [state, postAAResources, smaa, format = params.postAAFormat](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!execCtx.cmd || !state->ready || !postAAResources)
                                 return;
-                            const PipelineHandle pipeline = smaa ? postAAResources->smaaBlendPipeline
-                                                                 : postAAResources->fxaaPipeline;
-                            if (!pipeline.IsValid())
+                            const auto& pipelines = smaa ? postAAResources->smaaBlendPipelines
+                                                         : postAAResources->fxaaPipelines;
+                            const auto found = pipelines.find(format);
+                            if (found == pipelines.end())
                                 return;
+                            const PipelineHandle pipeline = found->second;
                             const TextureHandle sourceTex = execCtx.GetTexture(state->resources.tonemapped);
                             if (!sourceTex.IsValid())
                                 return;
@@ -2633,10 +2652,7 @@ float4 main(PSInput IN) : SV_TARGET
                         mrtSupported,
                         context.enableDepthPrepass,
                         params.HasSceneOutput(),
-                        context.defaultTonemapMaterial.IsValid() && context.tonemapMaterialSystem &&
-                            MaterialRuntimeBridge::GetRuntimeDesc(*context.tonemapMaterialSystem, context.defaultTonemapMaterial)
-                            ? MaterialRuntimeBridge::GetRuntimeDesc(*context.tonemapMaterialSystem, context.defaultTonemapMaterial)->colorFormat
-                            : Format::RGBA8_UNORM_SRGB,
+                        outputFormat,
                         RenderViewKey(context.sceneOutputRT, context.backbufferRT, context.backbufferTex, context.presentOutput,
                                       context.enableDepthPrepass)
                     };
@@ -2775,20 +2791,16 @@ float4 main(PSInput IN) : SV_TARGET
                     return EnsureSmaaResources(*device, res, format);
                 if (!res.fxaaShader.IsValid())
                     return false;
-                if (res.fxaaPipeline.IsValid() && res.fxaaFormat == format)
+                if (res.fxaaPipelines.count(format) != 0u)
                     return true;
-                if (res.fxaaPipeline.IsValid())
-                {
-                    device->DestroyPipeline(res.fxaaPipeline);
-                    res.fxaaPipeline = PipelineHandle::Invalid();
-                }
-                res.fxaaPipeline = CreatePostAAPipeline(*device, res.vertexShader, res.fxaaShader, format, "ForwardFxaa_Pipeline");
-                res.fxaaFormat = format;
-                if (!res.fxaaPipeline.IsValid())
+                const PipelineHandle pipeline = CreatePostAAPipeline(*device, res.vertexShader, res.fxaaShader, format,
+                                                                     "ForwardFxaa_Pipeline");
+                if (!pipeline.IsValid())
                 {
                     Debug::LogError("ForwardFeature.cpp: FXAA pipeline failed, post-AA stays off");
                     return false;
                 }
+                res.fxaaPipelines.emplace(format, pipeline);
                 return true;
             }
 
@@ -2822,21 +2834,16 @@ float4 main(PSInput IN) : SV_TARGET
                 }
                 if (!SmaaBaseResourcesValid(res))
                     return false;
-                if (res.smaaBlendPipeline.IsValid() && res.smaaBlendFormat == format)
+                if (res.smaaBlendPipelines.count(format) != 0u)
                     return true;
-                if (res.smaaBlendPipeline.IsValid())
-                {
-                    device.DestroyPipeline(res.smaaBlendPipeline);
-                    res.smaaBlendPipeline = PipelineHandle::Invalid();
-                }
-                res.smaaBlendPipeline = CreatePostAAPipeline(device, res.vertexShader, res.smaaBlendShader,
+                const PipelineHandle pipeline = CreatePostAAPipeline(device, res.vertexShader, res.smaaBlendShader,
                     format, "ForwardSmaaBlend_Pipeline");
-                res.smaaBlendFormat = format;
-                if (!res.smaaBlendPipeline.IsValid())
+                if (!pipeline.IsValid())
                 {
                     Debug::LogError("ForwardFeature.cpp: SMAA blend pipeline failed, post-AA stays off");
                     return false;
                 }
+                res.smaaBlendPipelines.emplace(format, pipeline);
                 return true;
             }
 

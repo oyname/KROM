@@ -156,6 +156,9 @@ public:
     virtual void               DestroyRenderTarget(RenderTargetHandle handle) = 0;
     virtual TextureHandle      GetRenderTargetColorTexture(RenderTargetHandle rt) const = 0;
     virtual TextureHandle      GetRenderTargetDepthTexture(RenderTargetHandle rt) const = 0;
+    // Format of a texture, also of a backbuffer. Unknown: invalid handle, or the
+    // backend does not report it (DX11 pipelines do not depend on the format).
+    [[nodiscard]] virtual Format GetTextureFormat(TextureHandle /*tex*/) const { return Format::Unknown; }
     // Gibt den nativen Backend-Handle einer Textur zurueck (z.B. ID3D11ShaderResourceView* fuer DX11).
     [[nodiscard]] virtual void* GetNativeTextureHandle(TextureHandle /*tex*/) const noexcept { return nullptr; }
 
