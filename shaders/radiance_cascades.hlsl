@@ -138,11 +138,7 @@ static const uint RC_PROBE_SUMS = 4u * RC_BINS + 2u * RC_DEPTH_BINS;
 // when these records would not fit in the same scratch allocation.
 static const uint RC_RECORD_WORDS = 12u;
 bool RcRecordsFit(uint2 size) { return size.x * size.y <= (RC_PROBE_SUMS - RC_BINS) / RC_RECORD_WORDS; }
-#ifdef RC_SPARSE_ONLY
-bool RcSparseBins() { return true; }
-#else
 bool RcSparseBins() { return RcRecordsFit(rcSize); }
-#endif
 #if defined(RC_INIT_LIST) || defined(RC_BUILD_LIST) || defined(RC_USE_LIST)
 // The list grows down from the probe sums. The renderer checks the space
 // for both the list and the sparse records before dispatching either kernel.
@@ -1350,25 +1346,14 @@ void main(uint3 id : SV_DispatchThreadID)
         const uint first = RC_EMITTER_CLASSES - 1u - 4u * lane;
         if (lane == 0u) { gsStrongest = 0u; gsChoice = 0u; }
         GroupMemoryBarrierWithGroupSync();
-#ifdef RC_WAVES
-        uint strongest = 0u, choice = 0u;
-#endif
         uint counts[4];
         uint sum = 0u;
         [unroll] for (uint j = 0u; j < 4u; ++j)
         {
             counts[j] = gWork[RC_EMITTER_HISTOGRAM + first - j];
-#ifdef RC_WAVES
-            if (counts[j] != 0u && sum == 0u) strongest = first - j;
-#else
             if (counts[j] != 0u && sum == 0u) InterlockedMax(gsStrongest, first - j);
-#endif
             sum += counts[j];
         }
-#ifdef RC_WAVES
-        strongest = WaveActiveMax(strongest);
-        if (WaveIsFirstLane()) InterlockedMax(gsStrongest, strongest);
-#endif
         gsClassPrefix[0][lane] = sum;
         GroupMemoryBarrierWithGroupSync();
         [unroll] for (uint step = 0u; step < 6u; ++step)
@@ -1387,19 +1372,10 @@ void main(uint3 id : SV_DispatchThreadID)
             if (n != 0u && cls + RC_EMITTER_RANGE >= gsStrongest && before < RC_MAX_EMITTERS)
             {
                 const uint partial = sum > RC_MAX_EMITTERS ? RC_MAX_EMITTERS - before : 0u;
-                const uint candidate = ((RC_EMITTER_CLASSES - cls) << 8u) | partial;
-#ifdef RC_WAVES
-                choice = max(choice, candidate);
-#else
-                InterlockedMax(gsChoice, candidate);
-#endif
+                InterlockedMax(gsChoice, ((RC_EMITTER_CLASSES - cls) << 8u) | partial);
             }
             sum = before;
         }
-#ifdef RC_WAVES
-        choice = WaveActiveMax(choice);
-        if (WaveIsFirstLane()) InterlockedMax(gsChoice, choice);
-#endif
         GroupMemoryBarrierWithGroupSync();
         if (lane != 0u) return;
         const uint cut = RC_EMITTER_CLASSES - (gsChoice >> 8u);
@@ -1770,24 +1746,6 @@ void main(uint3 id : SV_DispatchThreadID)
                 chosen = RcPickLight(slot, emitters, scale, aim.w, chance);
             else
             {
-#ifdef RC_LOW_STORAGE
-                // Recompute only the prefix visited by the pick. Keep the
-                // summation order and the last-emitter rounding fallback.
-                float total = 0.0f;
-                [loop] for (uint e = 0u; e < emitters; ++e)
-                    total += RcEmitterPower(RcLoadEmitter(e), ao);
-                float pick = aim.w * total;
-                chosen = 0u;
-                float w = 0.0f;
-                [loop] for (uint e2 = 0u; e2 < emitters; ++e2)
-                {
-                    w = RcEmitterPower(RcLoadEmitter(e2), ao);
-                    chosen = e2;
-                    if (pick < w) break;
-                    pick -= w;
-                }
-                chance = w / max(total, 1e-12f);
-#else
                 // Each power is loaded and computed once; the pick walks the kept values in
                 // the same order, so it chooses as before.
                 float power[RC_MAX_EMITTERS];
@@ -1810,7 +1768,6 @@ void main(uint3 id : SV_DispatchThreadID)
                     pick -= w;
                 }
                 chance = power[chosen] / max(total, 1e-12f);
-#endif
             }
             const RcEmitter em = RcLoadEmitter(chosen);
             const RcProposal proposal = RcProposalFor(em, slot, ao, n);
@@ -2363,19 +2320,10 @@ float RcPairLight(uint slot, uint2 cell)
     [unroll] for (uint side = 0u; side < 2u; ++side)
     {
         const uint2 at = side == 0u ? cell : uint2(cell.x + 8u, 7u - cell.y);
-#ifdef RC_SHARED_GUIDE
-        const uint i = at.y * 16u + at.x;
-        const uint v = gsMerged[i];
-#else
         const uint v = gBins[RC_MERGED + slot * 128u + at.y * 16u + at.x];
-#endif
         if (v != RC_NONE)
             light = max(light, 0.0f) + dot(ScUnpackRgb9e5(v), float3(0.2126f, 0.7152f, 0.0722f)) *
-#ifdef RC_SHARED_GUIDE
-                    (saturate(dot(normal, gsDirection[i])) + 0.1f);
-#else
                     (saturate(dot(normal, RcDirection((float2(at) + 0.5f) / float2(16.0f, 8.0f)))) + 0.1f);
-#endif
     }
     return light;
 }
@@ -2417,9 +2365,6 @@ void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
         gsDirection[i] = RcDirection((float2(i & 15u, i >> 4u) + 0.5f) / float2(16.0f, 8.0f));
         gsMerged[i] = used ? gBins[RC_MERGED + slot * 128u + i] : RC_NONE;
     }
-#ifdef RC_SHARED_GUIDE
-    GroupMemoryBarrierWithGroupSync();
-#endif
     gsPairLight[texel] = -1.0f;
     if (used && rcGuideLearn != 0u)
         gsPairLight[texel] = RcPairLight(slot, uint2(texel & 7u, texel >> 3u));

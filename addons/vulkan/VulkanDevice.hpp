@@ -341,7 +341,7 @@ namespace engine::renderer::vulkan {
         uint64_t m_completedValue = 0u;
     };
 
-    class VulkanCommandList final : public ICommandList, public IndependentDispatches, public EarlyCompute
+    class VulkanCommandList final : public ICommandList, public IndependentDispatches
     {
     public:
         VulkanCommandList(VulkanDevice& device, VulkanDeviceResources& resources, QueueType queueType);
@@ -392,8 +392,6 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] void* GetNativeCommandBuffer() const noexcept override;
 
     private:
-        bool CanInitialize(BufferHandle first, BufferHandle second) const override;
-        bool TryInitialize(uint32_t groups) override;
         void BeginGroup() override { ++m_dispatchGroupDepth; }
         void EndGroup() override
         {
@@ -441,9 +439,6 @@ namespace engine::renderer::vulkan {
         {
             VkCommandPool commandPool = VK_NULL_HANDLE;
             VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-            VkCommandBuffer early = VK_NULL_HANDLE;
-            VkSemaphore priorGraphics = VK_NULL_HANDLE, initialized = VK_NULL_HANDLE;
-            bool earlyRecorded = false;
             DescriptorArena descriptorArena;
             VkDescriptorSet materializedDescriptorSet = VK_NULL_HANDLE;
             uint64_t materializedAllocationEpoch = 0u;
@@ -563,7 +558,7 @@ namespace engine::renderer::vulkan {
         std::vector<uint32_t> m_bufferUsageIndex;
     };
 
-    class VulkanDevice final : public IDevice, public ComputeWaveSupport
+    class VulkanDevice final : public IDevice
     {
     public:
         VulkanDevice();
@@ -623,8 +618,6 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] uint32_t MaxMeshTaskGroups() const noexcept override { return m_maxMeshTaskGroups; }
         PFN_vkCmdDrawMeshTasksEXT DrawMeshTasksProc() const noexcept { return m_drawMeshTasks; }
         [[nodiscard]] bool SupportsDrawIndirect() const noexcept override { return m_drawIndirectFirstInstance; }
-        bool HasWaveArithmetic() const override { return m_waveArithmetic; }
-        VkQueue EarlyComputeQueue() const { return m_earlyQueue; }
         [[nodiscard]] bool SupportsDispatchIndirect() const noexcept override { return true; }   // core
         [[nodiscard]] uint64_t GetMaxShaderBufferBytes() const noexcept override { return m_maxStorageBufferRange; }
         [[nodiscard]] bool SupportsMultiDrawIndirect() const noexcept { return m_multiDrawIndirect; }
@@ -868,8 +861,6 @@ namespace engine::renderer::vulkan {
         VkInstance m_instance = VK_NULL_HANDLE;
         VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
         VkDevice m_device = VK_NULL_HANDLE;
-        bool m_waveArithmetic = false, m_requestEarlyQueue = false;
-        VkQueue m_earlyQueue = VK_NULL_HANDLE;
         VkQueue m_graphicsQueue = VK_NULL_HANDLE;
         VkQueue m_computeQueue = VK_NULL_HANDLE;
         VkQueue m_transferQueue = VK_NULL_HANDLE;

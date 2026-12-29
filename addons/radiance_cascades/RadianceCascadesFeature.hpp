@@ -122,7 +122,7 @@ struct RadianceCascadesResources
         kClear = 0, kMark, kMarkMs, kCount, kCountMs, kGather, kChain, kClearBins, kTrace, kTraceMs,
         kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kReduce, kEmitterPower, kEmitterSelect, kEmitterSort,
         kTraceOpaque, kTraceOpaqueMs, kArgs, kBuildList, kBuildListMs,
-        kSparseTrace, kSparseTraceMs, kSparseOpaque, kSparseOpaqueMs, kKernelCount
+        kListTrace, kListTraceMs, kListOpaque, kListOpaqueMs, kKernelCount
     };
     // The records RC_ARGS writes (DispatchIndirectArgs): the directions of the probes a
     // cascade has, in groups of 64 and of 128, and a group per probe of cascade 0.

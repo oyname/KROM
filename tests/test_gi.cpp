@@ -3404,10 +3404,6 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
         { "rc_compact_args.cs", "#define RC_ARGS 1\n#define RC_INIT_LIST 1\n#define RC_BATCH_BINS 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
-        { "rc_compact_trace.cs", "#define RC_TRACE 1\n#define RC_SPARSE_ONLY 1\n#define RC_USE_LIST 1\n#define RC_LOW_STORAGE 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
-        { "rc_compact_trace_ms.cs", "#define RC_TRACE 1\n#define RC_SPARSE_ONLY 1\n#define RC_USE_LIST 1\n#define RC_LOW_STORAGE 1\n#define SC_APPLY_MSAA 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
-        { "rc_shared_guide.cs", "#define RC_IRRADIANCE 1\n#define RC_SHARED_GUIDE 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
-        { "rc_select_wave.cs", "#define KROM_SPIRV_WAVES 1\n#define RC_WAVES 1\n#define RC_EMITTER_SELECT 1\n#define RC_PARALLEL_SELECT 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_select64.cs", "#define RC_EMITTER_SELECT 1\n#define RC_PARALLEL_SELECT 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_trace32.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 4\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_trace128.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 16\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
@@ -3466,8 +3462,6 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shader.sourceCode = entry.source;
         for (const auto target : test::kShaderTargets)
         {
-            if (shader.debugName == "rc_select_wave.cs" && target != assets::ShaderTargetProfile::Vulkan_SPIRV)
-                continue;
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
             {
                 std::fprintf(stdout, "  # test_gi.cpp: dxc.exe not found, Vulkan compile of %s skipped\n", entry.name);

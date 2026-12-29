@@ -45,10 +45,10 @@ const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_ARGS"),
     "#define RC_BUILD_LIST 1\n" RC_KERNEL("RC_TRACE"),
     "#define RC_BUILD_LIST 1\n" RC_KERNEL_MS("RC_TRACE"),
-    RC_FLOW "#define RC_SPARSE_ONLY 1\n" RC_KERNEL("RC_TRACE"),
-    RC_FLOW "#define RC_SPARSE_ONLY 1\n" RC_KERNEL_MS("RC_TRACE"),
-    RC_FLOW "#define RC_SPARSE_ONLY 1\n#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
-    RC_FLOW "#define RC_SPARSE_ONLY 1\n#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
+    RC_FLOW "#define RC_USE_LIST 1\n" RC_KERNEL("RC_TRACE"),
+    RC_FLOW "#define RC_USE_LIST 1\n" RC_KERNEL_MS("RC_TRACE"),
+    RC_FLOW "#define RC_USE_LIST 1\n#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
+    RC_FLOW "#define RC_USE_LIST 1\n#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_clear.cs", "radiance_cascades_mark.cs", "radiance_cascades_mark_ms.cs",
@@ -59,8 +59,8 @@ const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_emitter_power.cs", "radiance_cascades_emitter_select.cs",
     "radiance_cascades_emitter_sort.cs",
     "radiance_cascades_trace_opaque.cs", "radiance_cascades_trace_opaque_ms.cs", "radiance_cascades_args.cs",
-    "rc_build_list.cs", "rc_build_list_ms.cs", "rc_sparse_trace.cs", "rc_sparse_trace_ms.cs",
-    "rc_sparse_opaque.cs", "rc_sparse_opaque_ms.cs",
+    "rc_build_list.cs", "rc_build_list_ms.cs", "rc_list_trace.cs", "rc_list_trace_ms.cs",
+    "rc_list_opaque.cs", "rc_list_opaque_ms.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
     RC_KERNEL("RC_OUTPUT"), RC_KERNEL_MS("RC_OUTPUT"), RC_KERNEL("RC_BLUR_X"), RC_KERNEL("RC_BLUR_Y"),
@@ -253,8 +253,7 @@ struct ThreadGroups
     };
     Tile probes{8, 8}, trace{8, 8};
     uint32_t bins = 64;
-    bool select = false, compact = false, sparse = false, lowStorage = false;
-    bool sharedGuide = false, waves = false, asyncClear = false;
+    bool select = false, compact = false;
 
     ThreadGroups()
     {
@@ -274,11 +273,6 @@ struct ThreadGroups
         if (b == "256") bins = 256;
         select = option("KROM_RC_SELECT_THREADS") == "64";
         compact = option("KROM_RC_COMPACT") == "1";
-        sparse = option("KROM_RC_SPARSE") == "1";
-        lowStorage = option("KROM_RC_LOW_STORAGE") == "1";
-        sharedGuide = option("KROM_RC_SHARED_GUIDE") == "1";
-        waves = option("KROM_RC_WAVES") == "1";
-        asyncClear = option("KROM_RC_ASYNC_CLEAR") == "1";
     }
 
     std::string Defines(uint32_t kernel) const
@@ -292,12 +286,9 @@ struct ThreadGroups
         case Res::kMark: case Res::kMarkMs: case Res::kCount: case Res::kCountMs:
             return probes.Defines();
         case Res::kTrace: case Res::kTraceMs: case Res::kTraceOpaque: case Res::kTraceOpaqueMs:
-        case Res::kSparseTrace: case Res::kSparseTraceMs: case Res::kSparseOpaque: case Res::kSparseOpaqueMs:
-            return trace.Defines() + (lowStorage ? "#define RC_LOW_STORAGE 1\n" : "");
+        case Res::kListTrace: case Res::kListTraceMs: case Res::kListOpaque: case Res::kListOpaqueMs:
         case Res::kBuildList: case Res::kBuildListMs:
             return trace.Defines();
-        case Res::kIrradiance:
-            return sharedGuide ? "#define RC_SHARED_GUIDE 1\n" : "";
         default: return {};
         }
     }
@@ -316,17 +307,12 @@ bool Create(Res& res)
     for (uint32_t k = 0u; k < Res::kKernelCount; ++k)
     {
         const auto& opts = Threads();
-        if (k >= Res::kBuildList && !opts.compact && !(opts.sparse && k >= Res::kSparseTrace))
+        if (k >= Res::kBuildList && !opts.compact)
             continue;
         const char* name = kRadianceCascadesKernelNames[k];
-        std::string source = Threads().Defines(k) + kRadianceCascadesKernelHlsl[k];
+        std::string source = opts.Defines(k) + kRadianceCascadesKernelHlsl[k];
         if (k == Res::kArgs && opts.compact)
             source.insert(0, "#define RC_INIT_LIST 1\n");
-        if (k >= Res::kSparseTrace && opts.compact)
-            source.insert(0, "#define RC_USE_LIST 1\n");
-        const auto* caps = dynamic_cast<const ComputeWaveSupport*>(&device);
-        if (k == Res::kEmitterSelect && opts.select && opts.waves && caps && caps->HasWaveArithmetic())
-            source.insert(0, "#define KROM_SPIRV_WAVES 1\n#define RC_WAVES 1\n");
         if (BatchBins() && (k == Res::kClearBins || k == Res::kAccumulate || k == Res::kArgs))
             source.insert(0, "#define RC_BATCH_BINS 1\n");
         res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, source.c_str(), name);
@@ -589,8 +575,6 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     view.traced = now;
     const uint32_t next = view.current ^ 1u;
     const BufferHandle uavs[kUavCount] = { view.states[next], res.work, res.bins };
-    auto* early = rays && Threads().asyncClear ? dynamic_cast<EarlyCompute*>(&cmd) : nullptr;
-    if (early && !early->CanInitialize(uavs[0], uavs[1])) early = nullptr;
     for (uint32_t i = 0u; i < kUavCount; ++i)
     {
         cmd.TransitionResource(uavs[i], ResourceState::ShaderRead, ResourceState::UnorderedAccess);
@@ -607,7 +591,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     const auto prepare = [&](uint32_t kernel, uint32_t cascade)
     {
         const bool withDepth = kernel == Res::kMark || kernel == Res::kCount || kernel == Res::kTrace ||
-                               kernel == Res::kBuildList || kernel == Res::kSparseTrace || kernel == Res::kSparseOpaque;
+                               kernel == Res::kBuildList || kernel == Res::kListTrace || kernel == Res::kListOpaque;
         c.cascade = cascade;
         const uint32_t variant = withDepth && msaa ? 1u : 0u;
         if (kernel == Res::kTrace && scene.opaqueOnly && res.pipelines[Res::kTraceOpaque + variant].IsValid())
@@ -638,7 +622,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             "Clear", "Mark", "MarkMS", "Count", "CountMS", "Gather", "Chain", "ClearBins",
             "Trace", "TraceMS", "Accumulate", "Merge", "Irradiance", "Emitters", "Emissive",
             "Reduce", "EmitterPower", "EmitterSelect", "EmitterSort", "TraceOpaque", "TraceOpaqueMS", "Args",
-            "BuildList", "BuildListMS", "SparseTrace", "SparseTraceMS", "SparseOpaque", "SparseOpaqueMS"
+            "BuildList", "BuildListMS", "ListTrace", "ListTraceMS", "ListOpaque", "ListOpaqueMS"
         };
         static_assert(std::size(labels) == Res::kKernelCount);
         char name[48];
@@ -650,10 +634,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     {
         const auto start = detail ? ec.BeginGpuPart() : 0u;
         const auto actual = prepare(kernel, cascade);
-        // Clear reads no SRVs or constants. Exclude its queue time from
-        // graphics-only timestamps and use frame time for this experiment.
-        if (kernel != Res::kClear || !early || !early->TryInitialize(x))
-            cmd.Dispatch(x, y, 1u);
+        cmd.Dispatch(x, y, 1u);
         finish(actual, cascade, start);
     };
     // For the probes there are (record of RC_ARGS); without it for the whole pool, where
@@ -746,8 +727,8 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             run(Res::kChain, 0u, Groups(Res::kPool[0]));
             const auto x = tiles(c.size[0], threads.trace.x), y = tiles(c.size[1], threads.trace.y);
             const uint32_t variant = msaa ? 1u : 0u;
-            const auto sparseKernel = scene.opaqueOnly ? Res::kSparseOpaque : Res::kSparseTrace;
-            const bool available = res.pipelines[sparseKernel + variant].IsValid();
+            const auto listKernel = scene.opaqueOnly ? Res::kListOpaque : Res::kListTrace;
+            const bool available = res.pipelines[listKernel + variant].IsValid();
             if (threads.compact && available && res.args.IsValid() && res.pipelines[Res::kBuildList + variant].IsValid()
                 && Res::ListFits(c.size[0], c.size[1]))
             {
@@ -757,10 +738,8 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 run(Res::kBuildList, 0u, x, y);
                 cmd.SetUnorderedAccess(kArgsUav, BufferHandle::Invalid(), stage);
                 cmd.TransitionResource(res.args, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
-                runProbes(sparseKernel, 0u, Res::kArgsList, 0u);
+                runProbes(listKernel, 0u, Res::kArgsList, 0u);
             }
-            else if (!threads.compact && threads.sparse && available && Res::RecordsFit(c.size[0], c.size[1]))
-                run(sparseKernel, 0u, x, y);
             else
                 run(Res::kTrace, 0u, x, y);
         });
