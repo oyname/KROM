@@ -158,53 +158,17 @@ Abstand unter konkurrierender Last ließ sich nicht wiederholen.
 
 ## Kompakte Strahlenliste
 
-Mit `KROM_RC_COMPACT=1` sammelt BuildList aktive Texel einschließlich
-der reinen Lichtproben. RankList und Trace verwenden dieselben indirekten
-Dispatch-Argumente. Die Liste wächst rückwärts vom Ende des freien
-Bereichs bis zu den Strahlendaten. Pro Texel belegen Daten und Index
-zusammen 13 Wörter. Hinzu kommen ein Zähler und zwölf Bytes im indirekten
+Mit `KROM_RC_COMPACT=1` sammelt ein zusätzlicher Pass aktive Texel
+einschließlich der reinen Lichtproben. Trace liest die Liste per
+DispatchIndirect. Die Liste wächst rückwärts vom Ende des freien Bereichs
+bis zu den Strahlendaten. Pro Texel belegen Daten und Index zusammen
+13 Wörter. Hinzu kommen ein Zähler und zwölf Bytes im indirekten
 Argumentpuffer. Über der Kapazität oder ohne indirekte Dispatches
 bleibt der normale Trace aktiv.
 
-BuildList verteilt die Kandidaten jeder Sonde anhand des Pixelindex
-auf 112 Listen. RankList zählt über zwei Histogramme getrennt die
-vorhergehenden Hemisphärenstrahlen und Lichtproben. Innerhalb einer
-Liste entscheidet der kleinere Pixelindex. Die ersten 128 Lichtproben
-je Sonde erhalten einen Platz. Als Zwischenspeicher dienen die bis
-Trace freien Strahlendaten und Lichtproben. Viele Texel einer einzigen
-Sonde können die Suche innerhalb ihrer Listen verteuern.
-
-Bei gleicher Kandidatenmenge und räumlicher Sondenverteilung bleiben
-die Nummern auch bei anderer Ausführungsreihenfolge gleich. Die
-Rotation je Frame und die adaptive Auswahl bleiben aktiv.
-`tests/gi_ray_list.py` prüft leere Listen, Restgruppen, Speichergrenzen
-und die genau einmalige Verarbeitung aktiver Texel. Der Rangtest
-vergleicht 2.049 Texel bei drei Permutationen der Eingaben und
-Sondenplätze mit einer CPU-Sortierung für 32, 64 und 128 Threads.
-Er umfasst zwei LODs und mehr als 128 Lichtproben je Sonde.
-
-### Vulkan-Vergleich mit der bisherigen kompakten Liste
-
-Room 2, 960 × 540, feste Zeitschritte von 1/60 s, GTX 1660 SUPER.
-Mit hellem Boden und adaptiver Hemisphäre stieg die GPU-Zeit für
-Surface Cache und Radiance Cascades im Median von 1,541 auf 1,619 ms,
-im 95. Perzentil von 1,910 auf 2,043 ms. RankList allein brauchte
-im separaten Profillauf 0,042 ms im Median.
-
-Zwei separate Kontrollläufe ergaben in den Frames 120, 181, 242
-und 303 jeweils identische Sondenzahlen und Hemisphärenstrahlzahlen
-ohne gemeldeten Überlauf. Der Zähler für gerichtete Strahlen stand
-jeweils auf null. Für die Zuteilung an Lichtquellen gilt daher nur
-der separate GPU-Rangtest als Nachweis.
-
-Die 480 Bilder je Sequenz umfassen Stillstand, Kamerafahrt, erneuten
-Stillstand und einen bewegten Würfel. Im dunklen Bodenausschnitt sank
-die mittlere absolute RGB-Änderung zwischen Bildern bei ruhender Kamera
-von 0,0182 auf 0,0096 auf der Skala 0 bis 255. Am hellen Boden blieb
-sie fast gleich (0,0124 auf 0,0123). Zwischen zwei Wiederholungen
-unterschied sich die mittlere Helligkeit des hellen Bodens zu Beginn
-um 2,15 Stufen gegenüber 0,13 zuvor. An der weichen Schattenkante
-blieben die Sprünge einzelner Farbkanäle bis 56 Stufen in der hellen
-und 78 in der dunklen Szene bestehen. Die Ursache der Unterschiede
-zwischen Läufen ist offen. Der DX11-Bildvergleich steht aus.
-Die kompakte Liste bleibt standardmäßig deaktiviert.
+`tests/gi_ray_list.py` prüft für 32, 64 und 128 Threads leere Listen,
+Restgruppen, die beiden Grenzen und die genau einmalige Verarbeitung
+der aktiven Texel. Die Reihenfolge der atomaren Zuteilung kann sich
+ändern. Frühere Tests zeigten Helligkeitsunterschiede auf dem glatten
+Boden und einzelne Sprünge an der weichen Schattenkante. Die Liste
+bleibt standardmäßig aus. Der DX11-Bildvergleich steht aus.

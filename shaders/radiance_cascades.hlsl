@@ -139,7 +139,7 @@ static const uint RC_PROBE_SUMS = 4u * RC_BINS + 2u * RC_DEPTH_BINS;
 static const uint RC_RECORD_WORDS = 12u;
 bool RcRecordsFit(uint2 size) { return size.x * size.y <= (RC_PROBE_SUMS - RC_BINS) / RC_RECORD_WORDS; }
 bool RcSparseBins() { return RcRecordsFit(rcSize); }
-#if defined(RC_INIT_LIST) || defined(RC_BUILD_LIST) || defined(RC_USE_LIST) || defined(RC_RANK_LIST)
+#if defined(RC_INIT_LIST) || defined(RC_BUILD_LIST) || defined(RC_USE_LIST)
 // The list grows down from the probe sums. The renderer checks the space
 // for both the list and the sparse records before dispatching either kernel.
 static const uint RC_LIST_COUNT = RC_PROBE_SUMS - 1u;
@@ -912,64 +912,6 @@ uint RcBinIndex32(uint2 id)
 }
 #endif
 
-#if defined(RC_BUILD_LIST) || defined(RC_RANK_LIST)
-// Until Trace, reuse the 384 NEE words of a leaf for 112 chain heads
-// and two 128-word histograms (112 buckets plus 16 blocks of seven).
-// The hash spreads adjacent texels over the probe. Ties use pixel order.
-// No sample number depends on slot allocation or the order of appends.
-uint RcBucket(uint pixel) { return ((pixel * 0x9e3779b9u) >> 16u) % 112u; }
-uint RcRankBase(uint slot) { return RC_NEE_LIST + slot * 384u; }
-uint RcLink(uint pixel, uint level) { return RcRecord(pixel) + level; }
-uint RcNode(uint pixel, uint level, uint flags) { return (pixel << 3u) | (level << 2u) | flags; }
-
-#ifdef RC_BUILD_LIST
-void RcRegisterSample(uint pixel, uint level, uint slot, uint flags)
-{
-    // Bit 0 is a hemisphere ray, bit 1 an aimed sample. Secondary LODs
-    // register only the latter. Zero is reserved for the end of a chain.
-    const uint record = RcRecord(pixel);
-    const uint bucket = RcBucket(pixel);
-    const uint base = RcRankBase(slot);
-    uint prior;
-    InterlockedExchange(gBins[base + bucket], RcNode(pixel, level, flags), prior);
-    gBins[RcLink(pixel, level)] = prior;
-    gBins[record + 2u + level] = (slot << 2u) | flags;
-    [unroll] for (uint channel = 0u; channel < 2u; ++channel)
-        if ((flags & (1u << channel)) != 0u)
-        {
-            const uint histogram = base + 112u + channel * 128u;
-            InterlockedAdd(gBins[histogram + bucket], 1u);
-            InterlockedAdd(gBins[histogram + 112u + bucket / 7u], 1u);
-        }
-    if ((flags & 2u) != 0u)
-        InterlockedAdd(gBins[RcProbeSums(0u, slot) + 7u], 1u);
-}
-#else
-uint2 RcSampleRank(uint pixel, uint slot)
-{
-    const uint bucket = RcBucket(pixel);
-    const uint base = RcRankBase(slot);
-    const uint block = bucket / 7u;
-    uint2 rank = 0u;
-    [loop] for (uint i = 0u; i < block; ++i)
-        rank += uint2(gBins[base + 224u + i], gBins[base + 352u + i]);
-    [loop] for (uint j = block * 7u; j < bucket; ++j)
-        rank += uint2(gBins[base + 112u + j], gBins[base + 240u + j]);
-    // Only the order inside this bucket remains. Each pixel occurs once
-    // per probe, even where one pixel contributes to two different LODs.
-    uint node = gBins[base + bucket];
-    [loop] while (node != 0u)
-    {
-        const uint other = node >> 3u;
-        if (other < pixel)
-            rank += uint2(node & 1u, (node >> 1u) & 1u);
-        node = gBins[RcLink(other, (node >> 2u) & 1u)];
-    }
-    return rank;
-}
-#endif
-#endif
-
 #if defined(RC_BATCH_BINS) && (defined(RC_CLEAR_BINS) || defined(RC_ACCUMULATE))
 // A 256-wide group can span two cascades. Each thread resolves its own offset.
 #undef rcCascade
@@ -1263,16 +1205,6 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     if (RcSparseBins())
     {
-#ifdef RC_INIT_LIST
-        // Exactly 128 bins per leaf. Clear all three temporary rows.
-        if (rcCascade == 0u)
-        {
-            const uint row = RC_NEE_LIST + (id.x / 128u) * 384u + id.x % 128u;
-            gBins[row] = 0u;
-            gBins[row + 128u] = 0u;
-            gBins[row + 256u] = 0u;
-        }
-#endif
         gBins[RC_BIN_BASE[rcCascade] + id.x] = 0u;
         return;
     }
@@ -1703,30 +1635,6 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
     gState[to + 1u] = asuint(min(weight, 60000.0f));
 }
 
-#elif defined(RC_RANK_LIST)
-[numthreads(RC_TILE_X * RC_TILE_Y, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
-    const uint index = id.x;
-    if (index >= gBins[RC_LIST_COUNT]) return;
-    const uint pixel = gBins[RC_LIST_COUNT - 1u - index];
-    const uint record = RcRecord(pixel);
-    uint rayRank = RC_NONE;
-    [unroll] for (uint level = 0u; level < 2u; ++level)
-    {
-        const uint entry = gBins[record + 2u + level];
-        uint place = RC_NEE_SAMPLES;
-        if (entry != 0u)
-        {
-            const uint2 rank = RcSampleRank(pixel, entry >> 2u);
-            if ((entry & 1u) != 0u) rayRank = rank.x;
-            if ((entry & 2u) != 0u) place = rank.y;
-        }
-        gBins[record + 5u + level] = place;
-    }
-    gBins[record + 4u] = rayRank;
-}
-
 #elif defined(RC_TRACE)
 #ifdef RC_BUILD_LIST
 RWByteAddressBuffer gArgs : register(u3);
@@ -1760,6 +1668,7 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint phase = id.x / 8u + id.y / 4u + rcFrame;
     if ((phase & gWork[RcInfo(0u, slot) + 2u]) != 0u)
         return;
+#endif
     // The place of the texel in an order spread evenly over the image, another one
     // every frame.
     const float order = frac(52.9829189f * frac(dot(float2(id.xy), float2(0.06711056f, 0.00583715f))) +
@@ -1767,38 +1676,37 @@ void main(uint3 id : SV_DispatchThreadID)
     // Fast mode: a probe seen up close covers thousands of texels. Only a share of them
     // sends rays, evenly spread over the image and changing from frame to frame. The
     // bins and the aimed samples average over the rays there are.
+#ifndef RC_USE_LIST
     if (rcRayCap != 0u && order >= (float)rcRayCap)
         return;
 #endif
+#ifdef RC_BUILD_LIST
+    // Preserve aimed-only texels too. Do not assign sample IDs in this pass.
+    uint at;
+    InterlockedAdd(gBins[RC_LIST_COUNT], 1u, at);
+    gBins[RC_LIST_COUNT - 1u - at] = id.y * rcSize.x + id.x;
+    const uint width = RC_TILE_X * RC_TILE_Y;
+    if (at % width == 0u)
+    {
+        uint ignored;
+        gArgs.InterlockedMax(RC_LIST_ARGS, at / width + 1u, ignored);
+    }
+#else
     // Fewer rays with the adaptive hemisphere. Not for a probe without a guide (just come
     // into view), and the texel still aims at the lamps, which the guide does not help.
     const uint previous = rcGuideRays != 0u ? gWork[RcInfo(0u, slot) + 3u] : RC_NONE;
-#ifdef RC_USE_LIST
-    const uint rank = gBins[RcRecord(pixel) + 4u];
-    const bool sends = rank != RC_NONE;
-#else
     const bool sends = previous == RC_NONE || rcRayDivisor < 2u ||
                        order < max((float)gWork[RcInfo(0u, slot)] / (float)max(rcRayDivisor, 1u), RC_RAYS_LEAST);
-#endif
-#ifdef RC_BUILD_LIST
-    const uint pixel = id.y * rcSize.x + id.x;
-    gBins[RcRecord(pixel) + 2u] = 0u;
-    gBins[RcRecord(pixel) + 3u] = 0u;
-#else
     // q_ray: one ray over the hemisphere. Also with the adaptive hemisphere: the bins
     // average over their rays, so the weights of both sides only have to add up to one,
     // and with one density they do so too where probes with different guides share a bin.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
-#ifdef RC_USE_LIST
-    uint ray = sends ? gWork[RcInfo(0u, slot) + 1u] + rank : 0u;
-#else
     // A workgroup can change which texel gets which index, but the
     // probe's range is stable for the same spatial distribution of rays.
     uint ray = 0u;
     if (sends)
         InterlockedAdd(gWork[RcInfo(0u, slot) + 1u], 1u, ray);
-#endif
-#endif
+
     // The aimed sample of this texel, for the probes of cascade 0 of its LODs (RC_EMISSIVE
     // sums them).
     const uint emitters = RcEmitterCount();
@@ -1814,35 +1722,14 @@ void main(uint3 id : SV_DispatchThreadID)
         if (s0 == 0u || s0 == RC_NONE)
             continue;
         probes[pl] = s0 - 1u;
-#ifdef RC_USE_LIST
-        places[pl] = gBins[RcRecord(pixel) + 5u + pl];
-#else
-        // Thin out candidates evenly before capping the list per leaf.
+        // The list keeps the first texels that arrive, whole tiles of them. Thin them out
+        // to what fits, evenly over the screen, or the lit spot of a probe jumps about.
         const uint sums = RcProbeSums(0u, s0 - 1u);
         const uint dither = id.x * 0xc13fa9a9u + id.y * 0x91e10da5u + rcFrame * 0x9e3779b9u;
         const float fits = 0.9f * (float)RC_NEE_SAMPLES * (float)(gWork[RcInfo(0u, slot) + 2u] + 1u);
-#ifdef RC_BUILD_LIST
-        const bool aimed = (float)(dither >> 8u) / 16777216.0f * (float)gBins[sums + 3u] < fits;
-        const uint flags = (pl == 0u && sends ? 1u : 0u) | (aimed ? 2u : 0u);
-        if (flags != 0u) RcRegisterSample(pixel, pl, s0 - 1u, flags);
-#else
         if ((float)(dither >> 8u) / 16777216.0f * (float)gBins[sums + 3u] < fits)
             InterlockedAdd(gBins[sums + 7u], 1u, places[pl]);
-#endif
-#endif
     }
-#ifdef RC_BUILD_LIST
-    // Preserve aimed-only texels too. Do not assign sample IDs in this pass.
-    uint at;
-    InterlockedAdd(gBins[RC_LIST_COUNT], 1u, at);
-    gBins[RC_LIST_COUNT - 1u - at] = id.y * rcSize.x + id.x;
-    const uint width = RC_TILE_X * RC_TILE_Y;
-    if (at % width == 0u)
-    {
-        uint ignored;
-        gArgs.InterlockedMax(RC_LIST_ARGS, at / width + 1u, ignored);
-    }
-#else
     if (places[0] < RC_NEE_SAMPLES || places[1] < RC_NEE_SAMPLES)
     {
         uint light = 0u, direction = 0u;
