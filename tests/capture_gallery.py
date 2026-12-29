@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SHADER_EXPERIMENTS = ("KROM_OPT_GI_TRACE", "KROM_OPT_CASCADES",
                       "KROM_OPT_BVH_ACCESS", "KROM_OPT_SURFACE_CACHE",
                       "KROM_OPT_REUSE_DIRECT", "KROM_OPT_SUN_BLOCKER", "KROM_OPT_SKIP_SKY",
-                      "KROM_OPT_RC_STABLE", "KROM_OPT_BVH_TRIANGLE")
+                      "KROM_OPT_RC_STABLE", "KROM_OPT_BVH_TRIANGLE",
+                      "KROM_OPT_RC_BATCH")
 
 
 def capture(binary_dir, folder, backend, mask, cache=None, ibl=False, asset_export=None, fixed_60hz=False):
@@ -62,6 +63,8 @@ def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=Fals
                     warm_cache=warm_cache, ibl=ibl, room=room,
                     executable_mtime=exe.stat().st_mtime, format="960x540 RGBA8")
     metadata["shaderExperiments"] = [flag for flag in SHADER_EXPERIMENTS if env.get(flag) == "1"]
+    metadata["rcThreads"] = {key: env[key] for key in ("KROM_RC_PROBE_THREADS", "KROM_RC_TRACE_THREADS",
+                                                       "KROM_RC_BIN_THREADS", "KROM_RC_SELECT_THREADS") if key in env}
     metadata["bvh4Refit"] = env.get("KROM_EXPERIMENT_BVH4_REFIT") == "1"
     command=[exe,"--gallery",config,target]
     if timing_only:
