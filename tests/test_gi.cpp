@@ -3374,6 +3374,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "ddgi_hybrid_edges.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
         { "ddgi_hybrid_edges_ms.ps", "#define DDGI_FORWARD_GRID 1\n#define DDGI_HYBRID 1\n#define DDGI_STABLE_EDGES 1\n#define SC_APPLY_MSAA 1\n#include \"ddgi.hlsl\"\n", assets::ShaderStage::Fragment },
 #endif
+        { "rc_clear_split.cs", "#define RC_CLEAR 1\n#define RC_SEPARATE_SELECTION 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
+        { "rc_select_split.cs", "#define RC_EMITTER_SELECT 1\n#define RC_SEPARATE_SELECTION 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_select64.cs", "#define RC_EMITTER_SELECT 1\n#define RC_PARALLEL_SELECT 1\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_trace32.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 4\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
         { "rc_trace128.cs", "#define RC_TRACE 1\n#define RC_TILE_X 8\n#define RC_TILE_Y 16\n#include \"radiance_cascades.hlsl\"\n", assets::ShaderStage::Compute },
@@ -5964,7 +5966,7 @@ struct EmitterCase
 
 // Returns false if the GPU part failed (already reported).
 bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3D11DeviceContext* command,
-                               ID3D11ComputeShader* const kernels[4], const std::vector<float>& glow,
+                               ID3D11ComputeShader* const kernels[4], bool split, const std::vector<float>& glow,
                                std::vector<uint32_t>& outList, uint32_t& outCount)
 {
     using Microsoft::WRL::ComPtr;
@@ -6035,15 +6037,19 @@ bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3
     // The work buffer of the shader: up to the key histograms (RC_EMITTER_KEY_HISTOGRAM).
     const uint32_t countWord = 16u + 4u * Res::kSlots;          // RC_EMITTER_COUNT
     const uint32_t listWord = countWord + 1u;                   // RC_EMITTER_LIST
-    const uint32_t workWords = listWord + 64u * 17u + 256u + 6u + 5u * 256u;
-    const std::vector<uint32_t> zeroWork(workWords, 0u);
+    const uint32_t selectionStart = listWord + 64u * 17u;
+    const uint32_t workWords = selectionStart + Res::kSelectionWords;
+    std::vector<uint32_t> initialWork(workWords, 0u);
+    // In the split variant no kernel may use the old scratch range of gWork.
+    if (split)
+        std::fill(initialWork.begin() + selectionStart, initialWork.end(), 0xdeadbeefu);
     D3D11_BUFFER_DESC workDesc{};
     workDesc.ByteWidth = workWords * 4u;
     workDesc.Usage = D3D11_USAGE_DEFAULT;
     workDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
     workDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
     workDesc.StructureByteStride = 4u;
-    D3D11_SUBRESOURCE_DATA workInit{ zeroWork.data(), 0u, 0u };
+    D3D11_SUBRESOURCE_DATA workInit{ initialWork.data(), 0u, 0u };
     D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
     uavDesc.Format = DXGI_FORMAT_UNKNOWN;
     uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
@@ -6066,6 +6072,16 @@ bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3
          SUCCEEDED(device->CreateUnorderedAccessView(work.Get(), &uavDesc, &uav)) &&
          SUCCEEDED(device->CreateBuffer(&stagingDesc, nullptr, &staging)) &&
          SUCCEEDED(device->CreateBuffer(&cbDesc, &cbInit, &cb));
+    ComPtr<ID3D11Buffer> selection;
+    ComPtr<ID3D11UnorderedAccessView> selectionUav;
+    if (split)
+    {
+        workDesc.ByteWidth = Res::kSelectionWords * 4u;
+        uavDesc.Buffer.NumElements = Res::kSelectionWords;
+        // The first kSelectionWords of initialWork are zero, as after RC_CLEAR.
+        ok = ok && SUCCEEDED(device->CreateBuffer(&workDesc, &workInit, &selection)) &&
+             SUCCEEDED(device->CreateUnorderedAccessView(selection.Get(), &uavDesc, &selectionUav));
+    }
     CHECK(ctx, ok);
     if (!ok)
         return false;
@@ -6073,10 +6089,10 @@ bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3
     ID3D11ShaderResourceView* views[11] = {};
     views[0] = srvs[0].Get(); views[1] = srvs[1].Get(); views[3] = srvs[2].Get();
     views[7] = srvs[3].Get(); views[10] = srvs[4].Get();
-    ID3D11UnorderedAccessView* uavs[2] = { nullptr, uav.Get() };
+    ID3D11UnorderedAccessView* uavs[5] = { nullptr, uav.Get(), nullptr, nullptr, selectionUav.Get() };
     ID3D11Buffer* cbs[4] = { nullptr, nullptr, nullptr, cb.Get() };
     command->CSSetShaderResources(0u, 11u, views);
-    command->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+    command->CSSetUnorderedAccessViews(0u, 5u, uavs, nullptr);
     command->CSSetConstantBuffers(0u, 4u, cbs);
     const uint32_t leafGroups = std::max((static_cast<uint32_t>(tlas.size()) * 4u + 63u) / 64u, 1u);
     const auto run = [&](uint32_t kernel, uint32_t cascade, uint32_t groups)
@@ -6098,13 +6114,15 @@ bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3
     run(2u, 0u, leafGroups);
     run(3u, 0u, 1u);
     command->CopyResource(staging.Get(), work.Get());
-    ID3D11UnorderedAccessView* noUav[2] = {};
-    command->CSSetUnorderedAccessViews(0u, 2u, noUav, nullptr);
+    ID3D11UnorderedAccessView* noUav[5] = {};
+    command->CSSetUnorderedAccessViews(0u, 5u, noUav, nullptr);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     CHECK(ctx, SUCCEEDED(command->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped)));
     if (!mapped.pData)
         return false;
     const uint32_t* words = static_cast<const uint32_t*>(mapped.pData);
+    if (split)
+        CHECK(ctx, std::equal(initialWork.begin() + selectionStart, initialWork.end(), words + selectionStart));
     outCount = words[countWord];
     outList.clear();
     for (uint32_t e = 0u; e < std::min(outCount, 64u); ++e)
@@ -6121,7 +6139,7 @@ bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3
 }
 #endif
 
-void TestEmitterSelectionOnWarp(test::TestContext& ctx)
+void CheckEmitterSelectionOnWarp(test::TestContext& ctx, bool split)
 {
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     using Microsoft::WRL::ComPtr;
@@ -6143,7 +6161,9 @@ void TestEmitterSelectionOnWarp(test::TestContext& ctx)
         cs.stage = assets::ShaderStage::Compute;
         cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         cs.entryPoint = "main";
-        cs.sourceCode = rc::kRadianceCascadesKernelHlsl[kernelIds[k]];
+        if (split && kernelIds[k] != Res::kEmitterSort)
+            cs.sourceCode = "#define RC_SEPARATE_SELECTION 1\n#define RC_PARALLEL_SELECT 1\n";
+        cs.sourceCode += rc::kRadianceCascadesKernelHlsl[kernelIds[k]];
         assets::CompiledShaderArtifact compiled{};
         std::string error;
         const bool compiledOk = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
@@ -6234,7 +6254,7 @@ void TestEmitterSelectionOnWarp(test::TestContext& ctx)
         for (uint32_t run = 0u; run < 12u; ++run)
         {
             std::vector<uint32_t> list;
-            if (!RunEmitterSelectionOnWarp(ctx, device.Get(), command.Get(), kernels, c.glow, list, count))
+            if (!RunEmitterSelectionOnWarp(ctx, device.Get(), command.Get(), kernels, split, c.glow, list, count))
                 return;
             if (run == 0u)
                 first = list;
@@ -6248,9 +6268,13 @@ void TestEmitterSelectionOnWarp(test::TestContext& ctx)
     }
 #else
     (void)ctx;
+    (void)split;
     std::fprintf(stdout, "  # test_gi.cpp: no DX11 backend, WARP emitter selection skipped\n");
 #endif
 }
+
+void TestEmitterSelectionOnWarp(test::TestContext& ctx) { CheckEmitterSelectionOnWarp(ctx, false); }
+void TestSplitEmitterSelectionOnWarp(test::TestContext& ctx) { CheckEmitterSelectionOnWarp(ctx, true); }
 
 // =============================================================================
 // Package 3: radiance cache
@@ -8046,6 +8070,7 @@ int RunGiTests()
          .Add("Surface cache: mixed TLAS and BLAS traversal on WARP", TestSurfaceCacheMixedTraversal)
          .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
          .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)
+         .Add("Emitter selection on WARP: separate histogram UAV, unchanged probe scratch", TestSplitEmitterSelectionOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
          .Add("Radiance cache settles with fewer rays than cells (furnace, WARP)", TestSurfaceCacheFurnaceSmallBudgetOnWarp)
          .Add("Radiance cache knows the wall behind the camera (furnace, WARP)", TestSurfaceCacheFurnaceFixedCameraOnWarp)

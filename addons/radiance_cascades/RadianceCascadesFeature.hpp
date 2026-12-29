@@ -108,6 +108,8 @@ struct RadianceCascadesResources
     static constexpr uint32_t kDepthBins = 2621440u;                               // RC_DEPTH_BINS: cascades 0-2
     static constexpr uint32_t Directions(uint32_t cascade) { return 128u << (2u * cascade); }
 
+    // Emitter classes, selection state and five key histograms.
+    static constexpr uint32_t kSelectionWords = 256u + 6u + 5u * 256u;
     static constexpr uint32_t kRayGuideWords = 16u;                                // per probe of cascade 0, RC_RAY_GUIDE
 
     // RcRecordsFit: a record per half-resolution texel fits into the bins. The adaptive
@@ -147,6 +149,7 @@ struct RadianceCascadesResources
     std::array<PipelineHandle, kOutputCount> outputPipelines{};
     // What starts and ends in one frame of a view, shared by the views.
     BufferHandle args;         // IndirectArgs of the traced probes, as work; invalid: every pass covers the whole pools
+    BufferHandle selection;    // Vulkan overlap only: emitter scratch independent of probe writes
     BufferHandle work, bins;   // bins: after RC_ACCUMULATE also the merged light and the irradiance
     // What a view keeps from frame to frame (scene, game).
     struct View
@@ -250,7 +253,7 @@ extern const char* const kRadianceCascadesOutputNames[RadianceCascadesResources:
                                               const float raysCamera[3], const float raysForward[3], float spacing);
 
 // Bytes of GPU memory the add-on holds with the given number of views.
-[[nodiscard]] uint64_t RadianceCascadesMemory(uint32_t views);
+[[nodiscard]] uint64_t RadianceCascadesMemory(uint32_t views, bool separateSelection = false);
 
 std::unique_ptr<IEngineFeature> CreateRadianceCascadesFeature(
     std::shared_ptr<surface_cache::SurfaceCacheGpuResources> surfaceCache,

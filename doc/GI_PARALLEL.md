@@ -6,7 +6,7 @@ sind standardmäßig aus und werden vor dem Prozessstart gesetzt.
 | Umgebungsvariable | Wirkung bei Wert 1 |
 |---|---|
 | `KROM_OPT_RC_BATCH` | ClearBins und Accumulate verarbeiten je vier Kaskaden mit einem gemeinsamen Dispatch. |
-| `KROM_OPT_RC_OVERLAP` | Vulkan synchronisiert unabhängige Sonden- und Emitter-Schritte gemeinsam. Bei abgeschaltetem Batching gilt das auch für die vier ClearBins- bzw. Accumulate-Aufrufe. |
+| `KROM_OPT_RC_OVERLAP` | Vulkan synchronisiert unabhängige Sonden- und Emitter-Schritte gemeinsam. Ohne Batching behalten die einzelnen ClearBins- und Accumulate-Aufrufe ihre Barrieren. |
 
 ## Abhängigkeiten
 
@@ -18,17 +18,31 @@ Die Speicheradressen, Strahlenzahl, zeitliche Gewichtung und Auflösung bleiben
 erhalten. Reduce und Merge laufen von außen nach innen in ihrer bisherigen
 Reihenfolge.
 
-Nach Clear bearbeiten die Sondenschritte und die Emitterauswahl getrennte
-Bereiche von gWork. Eine Barriere beendet jedes Paar. Chain und Trace warten
-auf die vollständigen Daten. Vulkan erlaubt die Überlappung auf derselben
-Queue. Die tatsächlich gleichzeitige Ausführung hängt vom Treiber ab.
-Die Vulkan-Validierung meldet bei Overlap Lese- und Schreibkonflikte an
-Bindung 49. Die gepaarten Dispatches verwenden getrennte Wortbereiche im
-selben Puffer. Overlap bleibt standardmäßig deaktiviert.
+Mit Vulkan-Overlap nutzen die Sondenschritte nach Clear weiterhin gWork
+(u1, Bindung 49). EmitterPower und EmitterSelect verwenden für Histogramme
+und Auswahlzustand einen eigenen Puffer (u4, Bindung 52, 1 542 Wörter).
+Clear initialisiert beide Puffer. Eine Barriere beendet jedes Paar.
+Erst danach schreibt Emitters die endgültige Liste in gWork. Chain und
+Trace warten auf die vollständigen Daten. Ohne separaten Puffer laufen
+die Dispatches mit den üblichen Einzelbarrieren. Die tatsächliche
+Überlappung auf derselben Queue hängt vom Treiber ab. Overlap bleibt
+standardmäßig deaktiviert.
+
+Für implizite Layoutwechsel beim Texturlesen gelten dieselben Zielstufen
+und Zugriffsrechte wie für explizite Zustandswechsel. Damit ist der erste
+Compute-Zugriff auf die Tiefe (Bindung 24) abgedeckt.
 Die bestehende Vulkan-Meldung zum abweichenden RGBA- und BGRA-Format
 beim Zeichnen bleibt offen.
 
 ## Prüfung
+
+Der WARP-Test in `krom_tests --gi` prüft auch die parallele Auswahl mit
+separatem Puffer. Er kontrolliert die Liste bei mehr als 64 Lichtquellen
+und prüft, dass der frühere Histogrammbereich unverändert bleibt.
+Die serielle Verfeinerung bei Gleichstand läuft in einem eigenen Zweig.
+Beim vorherigen frühen Rücksprung nach dem parallelen Scan übersprang
+WARP diesen Schritt. `tests/gi_emitter_select.py` vergleicht die serielle
+und parallele Klassenauswahl auf Vulkan.
 
 Mit `tests/capture_gallery.py` und `--room` dieselbe Room-2-Kopie mit
 `--fixed-60hz` einmal ohne und einmal mit den Schaltern aufzeichnen.

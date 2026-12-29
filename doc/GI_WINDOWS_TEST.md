@@ -60,9 +60,16 @@ Referenzlauf wieder auf 0. Die Standardwerte für die Lichtauswahl sind
   Vergleiche die bekannten Schwankungen auf dem dunklen Boden und an der
   weichen Schattenkante mit der Referenz. Bei neuen Artefakten die betroffene
   Option einzeln isolieren und deaktiviert lassen.
-- Prüfe Vulkan separat mit Synchronisationsvalidierung. Bei Overlap sind
-  Konfliktmeldungen an Bindung 49 bekannt. Prüfe auch die bereits bekannte
-  RGBA/BGRA-Meldung ohne Overlap. Keine Freigabe bei ungeklärten Konflikten.
+- Prüfe Vulkan separat mit Synchronisationsvalidierung und aktivierter
+  Shader-Zugriffsheuristik. Setze in vk_layer_settings.txt bei aktuellen SDKs
+  zusätzlich zu `khronos_validation.validate_sync = true` auch
+  `khronos_validation.syncval_shader_accesses_heuristic = true` und
+  `khronos_validation.enable_message_limit = false`. Kontrolliere im
+  Layer-Protokoll, dass Synchronisationsvalidierung aktiv ist. Prüfe neben
+  den drei Zeitvarianten auch Overlap mit ausgeschaltetem Batching.
+  Bei `df15a3f` meldete der Layer Konflikte an Bindung 24 und bei Overlap
+  zusätzlich an Bindung 49. Prüfe auch die bekannte RGBA/BGRA-Meldung ohne
+  Overlap. Keine Freigabe bei ungeklärten Konflikten.
 - Berichte pro Backend und Variante GPU-Median, P95, Mittelwert, FPS,
   Bildstabilität und Validierungsmeldungen. Nenne Commit, GPU und Treiber.
   Lass die Standardwerte unverändert.

@@ -1057,11 +1057,10 @@ VkImageLayout VulkanCommandList::EnsureSampledTextureLayout(TextureHandle textur
         Debug::LogWarning("VulkanCommandList: sampled texture %u needs a layout transition inside an active render pass (bind it before BeginRenderPass)",
                           texture.value);
     }
-    TransitionTexture(texture,
-                      sampledLayout,
-                      VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                      sampledState);
+    // A compute dispatch may be the first reader (e.g. tDepth in RC_MARK).
+    // Use the same access and stage masks as an explicit graph transition.
+    TransitionTexture(texture, sampledLayout, ToVkAccessFlags(sampledState),
+                      ToVkPipelineStage(sampledState), sampledState);
     return m_device->GetAuthoritativeTextureLayout(entry);
 }
 
