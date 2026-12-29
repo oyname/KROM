@@ -42,6 +42,23 @@ struct RenderQueue;
     return outputTex.IsValid() ? (1ull << 32u) | static_cast<uint64_t>(outputTex.value) : 0u;
 }
 
+// Format of the target the finished image of a view goes to: its scene target if
+// it has one, else its output. The window and the offscreen targets of an
+// application may differ (RGBA/BGRA), and a pipeline must match its target.
+// `fallback` where the backend does not report the format.
+[[nodiscard]] inline Format ViewOutputFormat(const IDevice& device,
+                                             RenderTargetHandle sceneOutputRT, TextureHandle sceneOutputTex,
+                                             RenderTargetHandle outputRT, TextureHandle outputTex,
+                                             Format fallback) noexcept
+{
+    const bool ownScene = sceneOutputRT.IsValid() || sceneOutputTex.IsValid();
+    const RenderTargetHandle target = ownScene ? sceneOutputRT : outputRT;
+    const TextureHandle texture = target.IsValid() ? device.GetRenderTargetColorTexture(target)
+                                                   : (ownScene ? sceneOutputTex : outputTex);
+    const Format format = device.GetTextureFormat(texture);
+    return format != Format::Unknown ? format : fallback;
+}
+
 struct RenderPipelineBuildContext
 {
     rendergraph::RenderGraph& renderGraph;

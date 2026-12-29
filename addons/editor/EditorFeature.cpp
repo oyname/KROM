@@ -80,10 +80,10 @@ public:
         decltype(ctx.drawObjects) drawObjects = [draw = ctx.drawObjects, bindings, format = ctx.frame.outputColorFormat]
             (const DrawList& list, const rendergraph::RGExecContext& exec) {
                 ShaderRuntime* runtime = bindings ? bindings->material.shaderRuntime : nullptr;
-                const Format previous = runtime ? runtime->GetEditorGizmoColorFormat() : Format::Unknown;
-                if (runtime) runtime->SetEditorGizmoColorFormat(format);
+                const Format previous = runtime ? runtime->GetOutputColorFormat() : Format::Unknown;
+                if (runtime) runtime->SetOutputColorFormat(format);
                 if (draw) draw(list, exec);
-                if (runtime) runtime->SetEditorGizmoColorFormat(previous);
+                if (runtime) runtime->SetOutputColorFormat(previous);
             };
 
         // Gizmos are drawn over the finished image: with the camera as it is,

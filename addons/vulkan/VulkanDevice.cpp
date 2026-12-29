@@ -2575,6 +2575,22 @@ namespace engine::renderer::vulkan {
         return rt ? rt->colorHandle : TextureHandle::Invalid();
     }
 
+    Format VulkanDevice::GetTextureFormat(TextureHandle handle) const
+    {
+        const auto* tex = m_resources.textures.Get(handle);
+        if (!tex)
+            return Format::Unknown;
+        if (tex->descFormat != Format::Unknown)
+            return tex->descFormat;
+        // Swapchain images are not created from a TextureDesc.
+        switch (tex->format)
+        {
+        case VK_FORMAT_R8G8B8A8_SRGB: return Format::RGBA8_UNORM_SRGB;
+        case VK_FORMAT_B8G8R8A8_SRGB: return Format::BGRA8_UNORM_SRGB;
+        default:                      return Format::Unknown;
+        }
+    }
+
     TextureHandle VulkanDevice::GetRenderTargetDepthTexture(RenderTargetHandle handle) const
     {
         auto* rt = m_resources.renderTargets.Get(handle);

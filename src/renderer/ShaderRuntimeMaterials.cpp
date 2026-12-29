@@ -501,12 +501,14 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const size_t useIndex = MaterialGpuState::ForwardUseIndex(transparentPass, extraColorCount > 0u);
     if (opaquePass || transparentPass)
         state.forwardUse[useIndex].commit = m_commitCounter;
+    const Format outputFormat = pass == StandardRenderPasses::EditorGizmo() || pass == StandardRenderPasses::Postprocess()
+        ? m_outputColorFormat : Format::Unknown;
     const uint64_t passKey = (static_cast<uint64_t>(variants ? variants->Key(variantPass) : 0u) << 32u) |
         static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
         (wireframe ? 1u << 31u : 0u) | (flipFrontFace ? 1u << 30u : 0u) |
         (prepassMotion ? 1ull << 63u : 0ull) | (prepassMotion && m_prepassOtherPs.IsValid() ? 1ull << 62u : 0ull) |
-        (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
+        (static_cast<uint32_t>(outputFormat) << 8u);
     MaterialGpuState::MeshPipeline* meshEntry = nullptr;
     if (mesh)
     {
@@ -705,8 +707,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         pd.vertexLayout = {};
     }
     pd.sampleCount = sampleCount;
-    if (pass == StandardRenderPasses::EditorGizmo() && m_editorGizmoColorFormat != Format::Unknown)
-        pd.colorFormat = m_editorGizmoColorFormat;
+    if (outputFormat != Format::Unknown)
+        pd.colorFormat = outputFormat;
     if (depthMode != SceneDepthMode::Material)
     {
         pd.depthStencil.depthEnable = true;

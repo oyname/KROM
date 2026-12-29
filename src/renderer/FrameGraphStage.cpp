@@ -40,6 +40,9 @@ uint64_t FrameGraphStage::ComputeStructureKey(const FrameGraphStageContext& cont
     HashCombine(key, static_cast<uint64_t>(context.backbufferHeight));
     HashCombine(key, static_cast<uint64_t>(context.sceneOutputRT.value));
     HashCombine(key, static_cast<uint64_t>(context.sceneOutputTex.value));
+    // The passes keep pipelines for the format of their target.
+    HashCombine(key, static_cast<uint64_t>(ViewOutputFormat(context.device, context.sceneOutputRT, context.sceneOutputTex,
+                                                            context.backbufferRT, context.backbufferTex, Format::Unknown)));
     // The passes of a graph keep the key of their view.
     HashCombine(key, RenderViewKey(context.sceneOutputRT, context.backbufferRT, context.backbufferTex, context.presentOutput,
                                    context.enableDepthPrepass));
