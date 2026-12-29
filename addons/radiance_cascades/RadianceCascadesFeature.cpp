@@ -253,7 +253,8 @@ struct ThreadGroups
     };
     Tile probes{8, 8}, trace{8, 8};
     uint32_t bins = 64;
-    bool select = false, compact = false;
+    uint32_t select = 0; // Zero uses the device default.
+    bool compact = false;
 
     ThreadGroups()
     {
@@ -271,18 +272,21 @@ struct ThreadGroups
         if (b == "32") bins = 32;
         if (b == "128") bins = 128;
         if (b == "256") bins = 256;
-        select = option("KROM_RC_SELECT_THREADS") == "64";
+        const auto selection = option("KROM_RC_SELECT_THREADS");
+        if (selection == "1") select = 1;
+        if (selection == "64") select = 64;
         compact = option("KROM_RC_COMPACT") == "1";
     }
 
-    std::string Defines(uint32_t kernel) const
+    std::string Defines(uint32_t kernel, assets::ShaderTargetProfile profile) const
     {
         switch (kernel)
         {
         case Res::kClearBins: case Res::kAccumulate: case Res::kArgs:
             return bins == 64 ? "" : "#define RC_BIN_THREADS " + std::to_string(bins) + "\n";
         case Res::kEmitterSelect:
-            return select ? "#define RC_PARALLEL_SELECT 1\n" : "";
+            return select == 64 || (select == 0 && profile == assets::ShaderTargetProfile::Vulkan_SPIRV)
+                ? "#define RC_PARALLEL_SELECT 1\n" : "";
         case Res::kMark: case Res::kMarkMs: case Res::kCount: case Res::kCountMs:
             return probes.Defines();
         case Res::kTrace: case Res::kTraceMs: case Res::kTraceOpaque: case Res::kTraceOpaqueMs:
@@ -304,13 +308,14 @@ bool Create(Res& res)
 {
     IDevice& device = *res.device;
     bool ok = true;
+    const auto& opts = Threads();
+    const auto profile = device.GetShaderTargetProfile();
     for (uint32_t k = 0u; k < Res::kKernelCount; ++k)
     {
-        const auto& opts = Threads();
         if (k >= Res::kBuildList && !opts.compact)
             continue;
         const char* name = kRadianceCascadesKernelNames[k];
-        std::string source = opts.Defines(k) + kRadianceCascadesKernelHlsl[k];
+        std::string source = opts.Defines(k, profile) + kRadianceCascadesKernelHlsl[k];
         if (k == Res::kArgs && opts.compact)
             source.insert(0, "#define RC_INIT_LIST 1\n");
         if (BatchBins() && (k == Res::kClearBins || k == Res::kAccumulate || k == Res::kArgs))

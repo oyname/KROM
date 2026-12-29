@@ -80,7 +80,7 @@ unter DirectX 11, bei höheren Auflösungen und in größeren Szenen steht aus.
 ## Threadgruppengrößen
 
 Die Optionen gelten ab Prozessstart. Ohne Angabe oder bei unbekannten
-Werten gilt die bisherige Gruppengröße. Die Shader und die direkten sowie
+Werten gilt der Standard des jeweiligen Backends. Die Shader und die direkten sowie
 indirekten Dispatches verwenden dieselbe Einstellung.
 
 | Variable | Standard | Weitere Werte | Rechenschritt |
@@ -88,12 +88,16 @@ indirekten Dispatches verwenden dieselbe Einstellung.
 | `KROM_RC_PROBE_THREADS` | `8x8` | `8x4`, `16x8` | Mark, Count |
 | `KROM_RC_TRACE_THREADS` | `8x8` | `8x4`, `8x16` | Trace inklusive Opaque und MSAA |
 | `KROM_RC_BIN_THREADS` | `64` | `32`, `128`, `256` | ClearBins, Accumulate |
-| `KROM_RC_SELECT_THREADS` | `1` | `64` | Auswahl der Emitterklassen |
+| `KROM_RC_SELECT_THREADS` | Vulkan `64`, sonst `1` | `1` oder `64` | Auswahl der Emitterklassen |
 
 Bei 32 Threads verteilt der Dispatch die Arbeit auf zwei Zeilen, damit
 die X-Dimension auch bei vollem Pool unter 65 536 Gruppen bleibt. Bei 256
 Threads kann eine Gruppe zwei Kaskaden abdecken. Jeder Thread bestimmt
 seine eigene Kaskade. Merge und Reduce behalten ihre bisherigen Größen.
+
+Für den seriellen Vergleich unter Vulkan vor dem Start
+`KROM_RC_SELECT_THREADS=1` setzen. Unter DirectX 11 bleibt die serielle
+Auswahl der Standard. Der DX11-Bildvergleich steht aus.
 
 Die parallele Auswahl summiert die Häufigkeiten von 256 Leistungsklassen
 mit 64 Threads. Jeder Thread liest vier aufeinanderfolgende Klassen.
@@ -102,6 +106,18 @@ letzten Klasse bleibt seriell. `tests/gi_emitter_select.py` vergleicht
 die sechs Ergebniswörter für 297 Histogramme auf Vulkan. Alle stimmten
 byteweise überein. `tests/gi_cascade_batches.py` prüft die vier Breiten
 mit getrennten und gemeinsamen Dispatches.
+
+### Vulkan-Standard für die Lichtauswahl
+
+Die SPIR-V-Dateien des Editors enthielten ohne Schalter 64×1×1 Threads
+und mit `KROM_RC_SELECT_THREADS=1` einen Thread. In Room 2 mit hellem
+Boden und aktiver GI betrug die mittlere absolute RGB-Abweichung zwischen
+beiden Varianten 0,49 / 0,58 / 0,52 / 0,58 von 255 für Ruhe, Fahrt, Stopp
+und bewegtes Objekt (je 120 Bilder). Die Auswahltests sind bytegleich,
+die gerenderten Bilder unterscheiden sich. Am Boden änderten sich
+einzelne Farbkanäle in Ruhe und nach dem Stopp um höchstens eine Stufe
+pro Bild. An der Schattenkante blieben die bekannten Sprünge bestehen
+(seriell 56 / 41, parallel 56 / 42).
 
 ### Vergleich mit c6e4383
 
@@ -146,7 +162,8 @@ blieben die Sprünge von bis zu 78 bzw. 62 Stufen in allen drei Aufnahmen
 bestehen. Eine Freigabe steht aus. Es fehlen insbesondere Bildfolgen unter
 DirectX 11, für die übrigen Gruppengrößen und auf großen gleichmäßigen
 Bodenflächen. DXC-Kompilierung für DXIL deckt den FXC-Pfad unter DX11
-nicht ab. Alle neuen Optionen behalten deshalb die bisherigen Standardwerte.
+nicht ab. Die abweichenden Gruppengrößen für Mark, Count, Trace und Bins bleiben
+optional.
 
 ## Nachmessung ohne Blender
 
