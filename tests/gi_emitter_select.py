@@ -41,7 +41,7 @@ def check():
 #define RC_EMITTER_KEY_FINE (RC_EMITTER_CUT + 3u)
 #define RC_EMITTER_KEY_INDEX (RC_EMITTER_CUT + 4u)
 #define RC_EMITTER_KEY_LIMIT (RC_EMITTER_CUT + 5u)
-RWStructuredBuffer<uint> gSelection : register(u0);
+RWStructuredBuffer<uint> gWork : register(u0);
 """ + block(shader, "static const uint RC_MAX_EMITTERS", "static const uint RC_EMITTER_WORDS") + kernel + "}\n"
     data = b"".join(struct.pack("<262I", *bins, *([0]*6)) for bins in histograms)
     results = []

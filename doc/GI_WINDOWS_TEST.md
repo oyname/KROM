@@ -20,7 +20,6 @@ $env:KROM_RC_TRACE_THREADS = '8x8'
 $env:KROM_RC_SELECT_THREADS = '1'
 $env:KROM_RC_BIN_THREADS = '64'
 $env:KROM_OPT_RC_BATCH = '0'
-$env:KROM_OPT_RC_OVERLAP = '0'
 $env:KROM_EXPERIMENT_BVH4_REFIT = '0'
 ```
 
@@ -32,14 +31,7 @@ $env:KROM_RC_BIN_THREADS = '128'
 $env:KROM_OPT_RC_BATCH = '1'
 ```
 
-Teste zusätzlich nur unter Vulkan die Linux-Schlusskonfiguration.
-
-```powershell
-$env:KROM_OPT_RC_OVERLAP = '1'
-```
-
-Overlap ist nur für Vulkan implementiert. Setze es vor dem nächsten
-Referenzlauf wieder auf 0. Die Standardwerte für die Lichtauswahl sind
+Die Standardwerte für die Lichtauswahl sind
 64 unter Vulkan und 1 unter DX11. Die Testwerte sind keine neuen Defaults.
 
 ## Messung und Abnahme
@@ -65,11 +57,10 @@ Referenzlauf wieder auf 0. Die Standardwerte für die Lichtauswahl sind
   zusätzlich zu `khronos_validation.validate_sync = true` auch
   `khronos_validation.syncval_shader_accesses_heuristic = true` und
   `khronos_validation.enable_message_limit = false`. Kontrolliere im
-  Layer-Protokoll, dass Synchronisationsvalidierung aktiv ist. Prüfe neben
-  den drei Zeitvarianten auch Overlap mit ausgeschaltetem Batching.
-  Bei `df15a3f` meldete der Layer Konflikte an Bindung 24 und bei Overlap
-  zusätzlich an Bindung 49. Prüfe auch die bekannte RGBA/BGRA-Meldung ohne
-  Overlap. Keine Freigabe bei ungeklärten Konflikten.
+  Layer-Protokoll, dass die Synchronisationsvalidierung aktiv ist.
+  Prüfe beide Varianten insbesondere auf Konflikte beim Lesen der Tiefe
+  (Bindung 24) und an gWork (Bindung 49) sowie auf die bekannte
+  RGBA/BGRA-Meldung. Keine Freigabe bei ungeklärten Konflikten.
 - Berichte pro Backend und Variante GPU-Median, P95, Mittelwert, FPS,
   Bildstabilität und Validierungsmeldungen. Nenne Commit, GPU und Treiber.
   Lass die Standardwerte unverändert.

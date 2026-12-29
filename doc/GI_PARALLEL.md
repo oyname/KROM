@@ -1,12 +1,8 @@
-# Parallele Vorbereitung der Radiance Cascades
+# Batching und Threadgruppengrößen der Radiance Cascades
 
-Der Vergleich basiert auf Commit `09d8d90` aus PR #185. Beide Optionen
-sind standardmäßig aus und werden vor dem Prozessstart gesetzt.
-
-| Umgebungsvariable | Wirkung bei Wert 1 |
-|---|---|
-| `KROM_OPT_RC_BATCH` | ClearBins und Accumulate verarbeiten je vier Kaskaden mit einem gemeinsamen Dispatch. |
-| `KROM_OPT_RC_OVERLAP` | Vulkan synchronisiert unabhängige Sonden- und Emitter-Schritte gemeinsam. Ohne Batching behalten die einzelnen ClearBins- und Accumulate-Aufrufe ihre Barrieren. |
+`KROM_OPT_RC_BATCH=1` fasst für ClearBins und Accumulate jeweils die
+vier Kaskaden in einem Dispatch zusammen. Die Option ist standardmäßig
+aus und wird vor dem Prozessstart gesetzt.
 
 ## Abhängigkeiten
 
@@ -18,15 +14,11 @@ Die Speicheradressen, Strahlenzahl, zeitliche Gewichtung und Auflösung bleiben
 erhalten. Reduce und Merge laufen von außen nach innen in ihrer bisherigen
 Reihenfolge.
 
-Mit Vulkan-Overlap nutzen die Sondenschritte nach Clear weiterhin gWork
-(u1, Bindung 49). EmitterPower und EmitterSelect verwenden für Histogramme
-und Auswahlzustand einen eigenen Puffer (u4, Bindung 52, 1 542 Wörter).
-Clear initialisiert beide Puffer. Eine Barriere beendet jedes Paar.
-Erst danach schreibt Emitters die endgültige Liste in gWork. Chain und
-Trace warten auf die vollständigen Daten. Ohne separaten Puffer laufen
-die Dispatches mit den üblichen Einzelbarrieren. Die tatsächliche
-Überlappung auf derselben Queue hängt vom Treiber ab. Overlap bleibt
-standardmäßig deaktiviert.
+Die Sondenschritte und die nachfolgende Lichtauswahl verwenden gWork
+(u1, Vulkan-Bindung 49). Nach jedem direkten und indirekten Dispatch
+setzt Vulkan eine Speicherbarriere. So kann EmitterSelect die Histogramme
+von EmitterPower lesen. Emitters schreibt anschließend die Liste, bevor
+EmitterSort, Chain und Trace darauf zugreifen.
 
 Für implizite Layoutwechsel beim Texturlesen gelten dieselben Zielstufen
 und Zugriffsrechte wie für explizite Zustandswechsel. Damit ist der erste
@@ -36,16 +28,15 @@ beim Zeichnen bleibt offen.
 
 ## Prüfung
 
-Der WARP-Test in `krom_tests --gi` prüft auch die parallele Auswahl mit
-separatem Puffer. Er kontrolliert die Liste bei mehr als 64 Lichtquellen
-und prüft, dass der frühere Histogrammbereich unverändert bleibt.
+Die WARP-Tests in `krom_tests --gi` prüfen die serielle und parallele
+Lichtauswahl bei mehr als 64 Lichtquellen mit demselben Arbeitspuffer.
 Die serielle Verfeinerung bei Gleichstand läuft in einem eigenen Zweig.
 Beim vorherigen frühen Rücksprung nach dem parallelen Scan übersprang
 WARP diesen Schritt. `tests/gi_emitter_select.py` vergleicht die serielle
 und parallele Klassenauswahl auf Vulkan.
 
 Mit `tests/capture_gallery.py` und `--room` dieselbe Room-2-Kopie mit
-`--fixed-60hz` einmal ohne und einmal mit den Schaltern aufzeichnen.
+`--fixed-60hz` einmal ohne und einmal mit Batching aufzeichnen.
 Die Bildfolgen mit `tests/compare_rendering.py` vergleichen. Für die
 Wand- und Bodenmessung in `tests/gallery_stability.py` muss die angegebene
 Kamera mit der Spielkamera übereinstimmen. Die Vergleichsläufe nutzen die
@@ -57,7 +48,10 @@ ohne doppelte Zählung der Detailmessungen. `tests/gi_cascade_batches.py`
 prüft mit DXC, spirv-val und wgpu die indirekten Argumente sowie die
 Zuordnung bei leeren, teilweise belegten, vollen und überbelegten Kaskaden.
 
-## Messung auf der GTX 1660 SUPER
+## Historische Messung auf der GTX 1660 SUPER
+
+Der Vergleich mit `09d8d90` aus PR #185 nutzte eine frühere Kombination
+von Optimierungen. Er misst die Wirkung von Batching nicht isoliert.
 
 Linux, Vulkan, Room 2 mit rechteckigem Flächenlicht, Strahl-Schatten,
 960 × 540 Pixel, Schattenkarten mit 512 Pixeln Kantenlänge, GI Hoch,
@@ -65,7 +59,7 @@ Radiance Cascades, schneller Modus aus. Je drei Zeitläufe mit 480 Bildern
 und 477 GPU-Zeitstempelsätzen nach 360 Aufwärmbildern. Die Werte sind
 die Mediane der drei jeweiligen Laufstatistiken in Millisekunden.
 
-| Messwert | #185 | Mit Schaltern |
+| Messwert | #185 | Frühere Kombination |
 |---|---:|---:|
 | GI gesamt, Median | 1,618 | 1,557 |
 | GI gesamt, P95 | 2,027 | 1,925 |
@@ -83,7 +77,7 @@ Im untersuchten Bodenausschnitt betrug der größte Sprung zwischen
 aufeinanderfolgenden Bildern in Ruhe und nach dem Stopp jeweils eine Stufe.
 Im Bereich der weichen Schattenkante waren bereits in #185 einzelne
 Sprünge bis 78 Stufen messbar, ebenso im Versuch. Diese Schwankungen
-bleiben offen. Beide Versuchsschalter bleiben aus. Die Bildprüfung
+bleiben offen. Die Bildprüfung
 unter DirectX 11, bei höheren Auflösungen und in größeren Szenen steht aus.
 
 ## Threadgruppengrößen
@@ -130,7 +124,7 @@ pro Bild. An der Schattenkante blieben die bekannten Sprünge bestehen
 
 ### Vergleich mit c6e4383
 
-In Room 2 waren die drei bisherigen Optionen in allen Läufen aktiv.
+In Room 2 war die damalige Kombination in allen Läufen aktiv.
 Die Messbedingungen entsprechen dem vorherigen Test. Mit
 `KROM_RC_PROFILE=1` lag der Median für EmitterSelect der ersten Stufe
 bei 22 µs mit einem Thread und bei 4 µs mit 64 Threads. Für TraceOpaque

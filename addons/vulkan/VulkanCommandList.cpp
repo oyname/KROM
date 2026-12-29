@@ -1853,7 +1853,7 @@ void VulkanCommandList::Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t gr
 
     FlushDescriptors();
     vkCmdDispatch(GetCurrentFrameContext().commandBuffer, groupsX, groupsY, groupsZ);
-    if (!m_dispatchGroupDepth) BarrierAfterDispatch();
+    BarrierAfterDispatch();
 }
 
 void VulkanCommandList::DispatchIndirect(BufferHandle args, uint64_t byteOffset)
@@ -1868,7 +1868,7 @@ void VulkanCommandList::DispatchIndirect(BufferHandle args, uint64_t byteOffset)
     MarkBufferUsage(args);   // a later upload into it must wait for this dispatch
     FlushDescriptors();
     vkCmdDispatchIndirect(GetCurrentFrameContext().commandBuffer, buffer->buffer, byteOffset);
-    if (!m_dispatchGroupDepth) BarrierAfterDispatch();
+    BarrierAfterDispatch();
 }
 
 void VulkanCommandList::BarrierAfterDispatch()

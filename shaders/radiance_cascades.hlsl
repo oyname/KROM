@@ -195,16 +195,7 @@ static const uint RC_EMITTER_LIST = RC_EMITTER_COUNT + 1u;
 // it are still to be chosen, the key bytes chosen so far (strength byte, index
 // prefix) and the largest index listed with the chosen strength byte; then a
 // histogram of 256 per key level (1 strength byte + up to 4 index bytes).
-// Keep gWork offsets stable for probe guidance and diagnostic copies. Only
-// Clear, Power, Select and Emitters need the optional separate scratch UAV.
-static const uint RC_SELECTION_BASE = RC_EMITTER_LIST + RC_MAX_EMITTERS * RC_EMITTER_WORDS;
-#ifdef RC_SEPARATE_SELECTION
-RWStructuredBuffer<uint> gSelection : register(u4);
-static const uint RC_EMITTER_HISTOGRAM = 0u;
-#else
-#define gSelection gWork
-static const uint RC_EMITTER_HISTOGRAM = RC_SELECTION_BASE;
-#endif
+static const uint RC_EMITTER_HISTOGRAM = RC_EMITTER_LIST + RC_MAX_EMITTERS * RC_EMITTER_WORDS;
 static const uint RC_EMITTER_CUT = RC_EMITTER_HISTOGRAM + 256u;         // RC_EMITTER_CLASSES
 static const uint RC_EMITTER_PARTIAL = RC_EMITTER_CUT + 1u;
 static const uint RC_EMITTER_REMAIN = RC_EMITTER_CUT + 2u;
@@ -227,7 +218,7 @@ static const float RC_RAY_GUIDE_MOST = 16.0f;  // bound of the rays of a pair, i
 static const float RC_RAYS_LEAST = 32.0f;      // rays of a probe rcRayDivisor leaves alone
 // Two words per leaf, mean receiver position and normal with history age.
 static const uint RC_RECEIVER = RC_RAY_GUIDE + 16u * 4096u;
-static const uint RC_GUIDE_COUNTS = RC_SELECTION_BASE + RC_EMITTER_CLASSES + 6u + RC_EMITTER_KEY_LEVELS * 256u;
+static const uint RC_GUIDE_COUNTS = RC_EMITTER_KEY_HISTOGRAM + RC_EMITTER_KEY_LEVELS * 256u;
 // One row per prefix for coalesced writes from adjacent slots. The last row
 // holds the normalization, zero for an exact per-origin selection.
 static const uint RC_LIGHT_CDF = RC_GUIDE_COUNTS + 4u * 4096u;
@@ -938,8 +929,8 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x < RC_TABLE) gState[id.x] = 0u;
     if (id.x < 16u) gWork[id.x] = 0u;
     if (id.x == 0u) gWork[RC_EMITTER_COUNT] = 0u;
-    if (id.x < RC_EMITTER_CLASSES) gSelection[RC_EMITTER_HISTOGRAM + id.x] = 0u;
-    if (id.x < RC_EMITTER_KEY_LEVELS * 256u) gSelection[RC_EMITTER_KEY_HISTOGRAM + id.x] = 0u;
+    if (id.x < RC_EMITTER_CLASSES) gWork[RC_EMITTER_HISTOGRAM + id.x] = 0u;
+    if (id.x < RC_EMITTER_KEY_LEVELS * 256u) gWork[RC_EMITTER_KEY_HISTOGRAM + id.x] = 0u;
 }
 
 #elif defined(RC_MARK)
@@ -1288,18 +1279,18 @@ bool RcEmitterKeyMatches(uint fine, uint instance, uint level)
 {
     if (level == 0u)
         return true;
-    if (fine != gSelection[RC_EMITTER_KEY_FINE])
+    if (fine != gWork[RC_EMITTER_KEY_FINE])
         return false;
     const uint above = RcEmitterIndexShift(level) + 8u;
     const uint mask = above >= 32u ? 0u : (0xFFFFFFFFu << above);
-    return ((instance ^ gSelection[RC_EMITTER_KEY_INDEX]) & mask) == 0u;
+    return ((instance ^ gWork[RC_EMITTER_KEY_INDEX]) & mask) == 0u;
 }
 
 #if defined(RC_EMITTER_POWER)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (rcCascade > 0u && gSelection[RC_EMITTER_PARTIAL] == 0u)
+    if (rcCascade > 0u && gWork[RC_EMITTER_PARTIAL] == 0u)
         return;   // the class at the limit fits whole: no key needed
     RcCandidate c;
     if (!RcEmitterCandidate(id.x, c))
@@ -1308,15 +1299,15 @@ void main(uint3 id : SV_DispatchThreadID)
     RcPowerKey(c.power, cls, fine);
     if (rcCascade == 0u)
     {
-        InterlockedAdd(gSelection[RC_EMITTER_HISTOGRAM + cls], 1u);
+        InterlockedAdd(gWork[RC_EMITTER_HISTOGRAM + cls], 1u);
         return;
     }
     const uint level = rcCascade - 1u;
-    if (cls != gSelection[RC_EMITTER_CUT] || level >= RC_EMITTER_KEY_LEVELS || level > RcEmitterIndexLevels() ||
+    if (cls != gWork[RC_EMITTER_CUT] || level >= RC_EMITTER_KEY_LEVELS || level > RcEmitterIndexLevels() ||
         !RcEmitterKeyMatches(fine, c.instance, level))
         return;
     const uint byte = level == 0u ? fine : (c.instance >> RcEmitterIndexShift(level)) & 255u;
-    InterlockedAdd(gSelection[RC_EMITTER_KEY_HISTOGRAM + level * 256u + byte], 1u);
+    InterlockedAdd(gWork[RC_EMITTER_KEY_HISTOGRAM + level * 256u + byte], 1u);
 }
 #elif defined(RC_EMITTER_SELECT)
 // rcCascade 0: whole classes from the strongest down while they fit into the list and
@@ -1327,14 +1318,14 @@ void main(uint3 id : SV_DispatchThreadID)
 void RcRefineEmitterKey()
 {
     const uint level = rcCascade - 1u;
-    if (gSelection[RC_EMITTER_PARTIAL] == 0u || level >= RC_EMITTER_KEY_LEVELS || level > RcEmitterIndexLevels())
+    if (gWork[RC_EMITTER_PARTIAL] == 0u || level >= RC_EMITTER_KEY_LEVELS || level > RcEmitterIndexLevels())
         return;
-    const uint remain = gSelection[RC_EMITTER_REMAIN];
+    const uint remain = gWork[RC_EMITTER_REMAIN];
     uint below = 0u;
     uint byte = 255u;   // stays if the counts do not reach (they always do)
     [loop] for (uint b = 0u; b < 256u; ++b)
     {
-        const uint count = gSelection[RC_EMITTER_KEY_HISTOGRAM + level * 256u + b];
+        const uint count = gWork[RC_EMITTER_KEY_HISTOGRAM + level * 256u + b];
         if (below + count >= remain)
         {
             byte = b;
@@ -1342,17 +1333,17 @@ void RcRefineEmitterKey()
         }
         below += count;
     }
-    gSelection[RC_EMITTER_REMAIN] = remain > below ? remain - below : 1u;
+    gWork[RC_EMITTER_REMAIN] = remain > below ? remain - below : 1u;
     if (level == 0u)
     {
-        gSelection[RC_EMITTER_KEY_FINE] = byte;
-        gSelection[RC_EMITTER_KEY_LIMIT] = 0xFFFFFFFFu;   // every index of that byte, until chosen
+        gWork[RC_EMITTER_KEY_FINE] = byte;
+        gWork[RC_EMITTER_KEY_LIMIT] = 0xFFFFFFFFu;   // every index of that byte, until chosen
         return;
     }
     const uint shift = RcEmitterIndexShift(level);
-    const uint prefix = gSelection[RC_EMITTER_KEY_INDEX] | (byte << shift);
-    gSelection[RC_EMITTER_KEY_INDEX] = prefix;
-    gSelection[RC_EMITTER_KEY_LIMIT] = prefix | ((1u << shift) - 1u);
+    const uint prefix = gWork[RC_EMITTER_KEY_INDEX] | (byte << shift);
+    gWork[RC_EMITTER_KEY_INDEX] = prefix;
+    gWork[RC_EMITTER_KEY_LIMIT] = prefix | ((1u << shift) - 1u);
 }
 
 #ifdef RC_PARALLEL_SELECT
@@ -1377,7 +1368,7 @@ void main(uint3 id : SV_DispatchThreadID)
         uint sum = 0u;
         [unroll] for (uint j = 0u; j < 4u; ++j)
         {
-            counts[j] = gSelection[RC_EMITTER_HISTOGRAM + first - j];
+            counts[j] = gWork[RC_EMITTER_HISTOGRAM + first - j];
             if (counts[j] != 0u && sum == 0u) InterlockedMax(gsStrongest, first - j);
             sum += counts[j];
         }
@@ -1414,7 +1405,7 @@ void main(uint3 id : SV_DispatchThreadID)
         uint remain = 0u;
         [loop] for (uint i = RC_EMITTER_CLASSES; i-- > 0u;)
         {
-            const uint count = gSelection[RC_EMITTER_HISTOGRAM + i];
+            const uint count = gWork[RC_EMITTER_HISTOGRAM + i];
             if (count == 0u)
                 continue;
             if (top == RC_EMITTER_CLASSES)
@@ -1434,12 +1425,12 @@ void main(uint3 id : SV_DispatchThreadID)
             cut = i;
         }
 #endif
-        gSelection[RC_EMITTER_CUT] = cut;
-        gSelection[RC_EMITTER_PARTIAL] = remain > 0u ? 1u : 0u;
-        gSelection[RC_EMITTER_REMAIN] = remain;
-        gSelection[RC_EMITTER_KEY_FINE] = 255u;           // until chosen: every key
-        gSelection[RC_EMITTER_KEY_INDEX] = 0u;
-        gSelection[RC_EMITTER_KEY_LIMIT] = 0xFFFFFFFFu;
+        gWork[RC_EMITTER_CUT] = cut;
+        gWork[RC_EMITTER_PARTIAL] = remain > 0u ? 1u : 0u;
+        gWork[RC_EMITTER_REMAIN] = remain;
+        gWork[RC_EMITTER_KEY_FINE] = 255u;           // until chosen: every key
+        gWork[RC_EMITTER_KEY_INDEX] = 0u;
+        gWork[RC_EMITTER_KEY_LIMIT] = 0xFFFFFFFFu;
     }
     // Key refinement runs only on lane zero. Keep it in a separate branch:
     // on SM5 WARP the early return after the group scan can skip refinement.
@@ -1455,14 +1446,14 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     uint cls, fine;
     RcPowerKey(c.power, cls, fine);
-    const uint cut = gSelection[RC_EMITTER_CUT];
+    const uint cut = gWork[RC_EMITTER_CUT];
     if (cls < cut)
         return;
     // In the class at the limit: keys up to the chosen one (strength byte, then index).
-    if (cls == cut && gSelection[RC_EMITTER_PARTIAL] != 0u)
+    if (cls == cut && gWork[RC_EMITTER_PARTIAL] != 0u)
     {
-        const uint chosen = gSelection[RC_EMITTER_KEY_FINE];
-        if (fine > chosen || (fine == chosen && c.instance > gSelection[RC_EMITTER_KEY_LIMIT]))
+        const uint chosen = gWork[RC_EMITTER_KEY_FINE];
+        if (fine > chosen || (fine == chosen && c.instance > gWork[RC_EMITTER_KEY_LIMIT]))
             return;
     }
     uint e;

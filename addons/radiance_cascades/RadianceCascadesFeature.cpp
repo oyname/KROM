@@ -9,7 +9,6 @@
 #include "platform/VisualClock.hpp"
 #include "core/PathUtf8.hpp"
 #include "renderer/IDevice.hpp"
-#include "renderer/IndependentDispatches.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
 #include "renderer/RenderRuntimeFrameBindings.hpp"
 #include "renderer/ShaderBindingModel.hpp"
@@ -82,7 +81,6 @@ constexpr uint32_t kLastViewSlot = 6u;      // the temporal pass
 constexpr uint32_t kLastViewVectors = 10u;
 constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 3u;          // state, work, bins
-constexpr uint32_t kSelectionUav = 4u;      // RC_SEPARATE_SELECTION
 constexpr uint32_t kArgsUav = 3u;           // RC_ARGS
 // + RC_EMITTER_COUNT, _LIST, _HISTOGRAM, _CUT, _PARTIAL, _REMAIN, _KEY_FINE, _KEY_INDEX, _KEY_LIMIT, _KEY_HISTOGRAM
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + Res::kSelectionWords +
@@ -139,7 +137,7 @@ void Release(Res& res)
     for (ShaderHandle& h : res.shaders) shader(h);
     for (ShaderHandle& h : res.psOutput) shader(h);
     shader(res.vsFullscreen);
-    for (BufferHandle* h : { &res.args, &res.work, &res.bins, &res.selection })
+    for (BufferHandle* h : { &res.args, &res.work, &res.bins })
         buffer(*h);
     for (auto& view : res.views)
     {
@@ -299,23 +297,10 @@ bool Create(Res& res)
     bool ok = true;
     const auto& opts = Threads();
     const auto profile = device.GetShaderTargetProfile();
-    static const bool overlap = [] {
-        const char* value = std::getenv("KROM_OPT_RC_OVERLAP");
-        return value && std::string_view(value) == "1";
-    }();
-    if (overlap && profile == assets::ShaderTargetProfile::Vulkan_SPIRV)
-    {
-        res.selection = CreateStorage(device, Res::kSelectionWords, "RadianceCascades_Selection");
-        if (!res.selection.IsValid())
-            Debug::LogWarning("Radiance cascades: no selection buffer, using serial dispatches");
-    }
     for (uint32_t k = 0u; k < Res::kKernelCount; ++k)
     {
         const char* name = kRadianceCascadesKernelNames[k];
         std::string source = opts.Defines(k, profile) + kRadianceCascadesKernelHlsl[k];
-        if (res.selection.IsValid() && (k == Res::kClear || k == Res::kEmitterPower ||
-                                        k == Res::kEmitterSelect || k == Res::kEmitters))
-            source.insert(0, "#define RC_SEPARATE_SELECTION 1\n");
         if (BatchBins() && (k == Res::kClearBins || k == Res::kAccumulate || k == Res::kArgs))
             source.insert(0, "#define RC_BATCH_BINS 1\n");
         res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, source.c_str(), name);
@@ -371,7 +356,7 @@ bool Create(Res& res)
     for (BufferHandle& cb : res.lastViews)
         createParams(cb, 4u * sizeof(float), kLastViewVectors, "RadianceCascades_LastView");
     if (ok)
-        Debug::Log("RadianceCascadesFeature.cpp: ready, %.0f MB", static_cast<double>(RadianceCascadesMemory(1u, res.selection.IsValid())) / 1048576.0);
+        Debug::Log("RadianceCascadesFeature.cpp: ready, %.0f MB", static_cast<double>(RadianceCascadesMemory(1u)) / 1048576.0);
     return ok;
 }
 
@@ -660,8 +645,6 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     const auto& threads = Threads();
     const auto tiles = [](uint32_t n, uint32_t size) { return (n + size - 1u) / size; };
     const uint32_t gx = tiles(c.size[0], threads.probes.x), gy = tiles(c.size[1], threads.probes.y);
-    // Only the split shader variant can run the probe and selection kernels together.
-    auto* groups = res.selection.IsValid() ? dynamic_cast<IndependentDispatches*>(&cmd) : nullptr;
     const auto runBins = [&](uint32_t kernel)
     {
         // Split 32-wide groups across two rows to respect the 65535 limit in X.
@@ -680,36 +663,13 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     };
     if (rays)
     {
-        if (res.selection.IsValid())
-        {
-            cmd.TransitionResource(res.selection, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
-            cmd.SetUnorderedAccess(kSelectionUav, res.selection, stage);
-        }
-        const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
-        // Power and selection form a serial chain, one pair for the classes
-        // and one per key byte. With overlap these kernels never access gWork.
-        const uint32_t steps = 2u * (2u + indexLevels);
-        uint32_t step = 0u;
-        const auto nextEmitterStep = [&]
-        {
-            if (step >= steps) return;
-            const bool select = (step & 1u) != 0u;
-            run(select ? Res::kEmitterSelect : Res::kEmitterPower, step / 2u, select ? 1u : leafGroups);
-            ++step;
-        };
-        const auto probeStep = [&](uint32_t kernel, uint32_t cascade, uint32_t x, uint32_t y)
-        {
-            IndependentDispatches::Scope pair(groups);
-            run(kernel, cascade, x, y);
-            if (groups) nextEmitterStep();
-        };
-        timed(groups ? "ProbesAndEmitters" : "Probes", [&]
+        timed("Probes", [&]
         {
             run(Res::kClear, 0u, Groups(Res::kTableWords));
-            probeStep(Res::kMark, 0u, gx, gy);
-            probeStep(Res::kCount, 0u, gx, gy);
+            run(Res::kMark, 0u, gx, gy);
+            run(Res::kCount, 0u, gx, gy);
             for (uint32_t i = 1u; i < Res::kCascades; ++i)
-                probeStep(Res::kGather, i, Groups(Res::kPool[i]), 1u);
+                run(Res::kGather, i, Groups(Res::kPool[i]), 1u);
             if (res.args.IsValid())
             {
                 cmd.TransitionResource(res.args, ResourceState::IndirectArg, ResourceState::UnorderedAccess);
@@ -722,13 +682,14 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         });
         timed("Rays", [&]
         {
-            while (step < steps) nextEmitterStep();
-            run(Res::kEmitters, 0u, leafGroups);
-            if (res.selection.IsValid())
+            const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
+            // Select the class, then refine by strength byte and instance index.
+            for (uint32_t level = 0u; level < 2u + indexLevels; ++level)
             {
-                cmd.SetUnorderedAccess(kSelectionUav, BufferHandle::Invalid(), stage);
-                cmd.TransitionResource(res.selection, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
+                run(Res::kEmitterPower, level, leafGroups);
+                run(Res::kEmitterSelect, level, 1u);
             }
+            run(Res::kEmitters, 0u, leafGroups);
             run(Res::kEmitterSort, 0u, 1u);
             // Flatten the ray ranges and prepare light selection from this frame's sorted list.
             run(Res::kChain, 0u, Groups(Res::kPool[0]));
@@ -1081,9 +1042,9 @@ bool RadianceCascadesSeesProbes(const float camera[3], const float forward[3],
     return moved <= 2.8f * spacing && turned >= 0.99f;   // 8 degrees
 }
 
-uint64_t RadianceCascadesMemory(uint32_t views, bool separateSelection)
+uint64_t RadianceCascadesMemory(uint32_t views)
 {
-    const uint64_t shared = kWorkWords + kBinWords + (separateSelection ? Res::kSelectionWords : 0u);   // RC_MERGED, RC_IRR inside the bins
+    const uint64_t shared = kWorkWords + kBinWords;   // RC_MERGED, RC_IRR inside the bins
     return (shared + 2ull * kStateWords * views) * sizeof(uint32_t);
 }
 

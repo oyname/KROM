@@ -14,7 +14,6 @@
 #include <vulkan/vulkan.h>
 
 #include "renderer/IDevice.hpp"
-#include "renderer/IndependentDispatches.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/FramePacer.hpp"
 #include "VulkanGpuTimeline.hpp"
@@ -341,7 +340,7 @@ namespace engine::renderer::vulkan {
         uint64_t m_completedValue = 0u;
     };
 
-    class VulkanCommandList final : public ICommandList, public IndependentDispatches
+    class VulkanCommandList final : public ICommandList
     {
     public:
         VulkanCommandList(VulkanDevice& device, VulkanDeviceResources& resources, QueueType queueType);
@@ -372,7 +371,6 @@ namespace engine::renderer::vulkan {
         void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
         void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
         void DispatchIndirect(BufferHandle args, uint64_t byteOffset) override;
-        void BarrierAfterDispatch();
         void TransitionResource(BufferHandle buffer, ResourceState before, ResourceState after) override;
         void TransitionResource(TextureHandle texture, ResourceState before, ResourceState after) override;
         void TransitionRenderTarget(RenderTargetHandle rt, ResourceState before, ResourceState after) override;
@@ -392,13 +390,7 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] void* GetNativeCommandBuffer() const noexcept override;
 
     private:
-        void BeginGroup() override { ++m_dispatchGroupDepth; }
-        void EndGroup() override
-        {
-            if (--m_dispatchGroupDepth == 0u)
-                BarrierAfterDispatch();
-        }
-        uint32_t m_dispatchGroupDepth = 0u;
+        void BarrierAfterDispatch();
 
         struct DescriptorArena
         {
